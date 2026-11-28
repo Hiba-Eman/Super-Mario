@@ -163,3 +163,386 @@ exit_program:
  
     mov ax, 4C00h
     int 21h
+
+; =================================
+; PHASE 1 TEST SCREENS (unchanged, draw directly to video memory)
+; ES must be A000h when this is called
+; =================================
+
+; ---------------------------------------------------------------
+; Name     : Phase1Tests
+; Purpose  : Phase 1 test screens: colours, PutPixel, FillRect, DrawTile, map windows, GetTile, ResetMap
+; Inputs   : ES = A000h
+; Outputs  : drawn on screen
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+Phase1Tests:
+    push ax
+    push bx
+    push cx
+    push si
+    ; ---------------------------------
+    ; SCREEN 1: COLOUR TEST
+    ; ---------------------------------
+ 
+    mov ax, COLOR_DARKGRAY
+    push ax                     ; colour
+    call ClearScreen
+ 
+    ; 4 pixels ko 4 corners/centre mein
+    mov ax, 0
+    push ax                     ; x = 0
+    push ax                     ; y = 0
+    mov ax, COLOR_RED
+    push ax                     ; colour = red
+    call PutPixel
+ 
+    mov ax, 319
+    push ax                     ; x = 319
+    mov ax, 0
+    push ax                     ; y = 0
+    mov ax, COLOR_GREEN
+    push ax                     ; colour = green
+    call PutPixel
+ 
+    mov ax, 0
+    push ax                     ; x = 0
+    mov ax, 199
+    push ax                     ; y = 199
+    mov ax, COLOR_YELLOW
+    push ax                     ; colour = yellow
+    call PutPixel
+ 
+    mov ax, 160
+    push ax                     ; x = 160
+    mov ax, 100
+    push ax                     ; y = 100
+    mov ax, COLOR_WHITE
+    push ax                     ; colour = white
+    call PutPixel
+ 
+    ; Test DrawTile: ground tile at column 2, row 3
+    mov ax, 2
+    push ax                     ; column = 2
+    mov ax, 3
+    push ax                     ; row = 3
+    mov ax, TILE_GROUND
+    push ax                     ; tile code = ground
+    call DrawTile
+ 
+    ; Test FillRect: green rectangle
+    mov ax, 50
+    push ax                     ; x = 50
+    mov ax, 50
+    push ax                     ; y = 50
+    mov ax, 100
+    push ax                     ; width = 100
+    mov ax, 40
+    push ax                     ; height = 40
+    mov ax, COLOR_GREEN
+    push ax                     ; colour = green
+    call FillRect
+ 
+    ; Row of the 8 GAME colours (each box 40 pixels wide)
+    mov si, game_colour_table   ; SI points to first colour
+    mov bx, 0                   ; starting x position
+    mov cx, 8                   ; 8 game colours
+ 
+game_colour_loop:
+    mov ax, bx
+    push ax                     ; x
+    mov ax, 100
+    push ax                     ; y
+    mov ax, 40
+    push ax                     ; width
+    mov ax, 30
+    push ax                     ; height
+    xor ax, ax
+    mov al, [si]                ; current colour from table
+    push ax                     ; colour
+    call FillRect
+ 
+    add bx, 40                  ; next box 40 pixels to the right
+    inc si                      ; next colour in table
+    loop game_colour_loop
+ 
+    ; Row of all 16 VGA colours (each box 20 pixels wide)
+    mov si, color_table
+    mov bx, 0
+    mov cx, 16
+ 
+vga_colour_loop:
+    mov ax, bx
+    push ax                     ; x
+    mov ax, 140
+    push ax                     ; y
+    mov ax, 20
+    push ax                     ; width
+    mov ax, 30
+    push ax                     ; height
+    xor ax, ax
+    mov al, [si]
+    push ax                     ; colour
+    call FillRect
+ 
+    add bx, 20
+    inc si
+    loop vga_colour_loop
+ 
+    call WaitKey
+ 
+    ; ---------------------------------
+    ; SCREEN 2: MAP WINDOW, columns 0-19
+    ; ---------------------------------
+ 
+    mov ax, COLOR_BLACK
+    push ax
+    call ClearScreen
+ 
+    mov ax, 0
+    push ax                     ; starting column = 0
+    call DrawMap
+    call WaitKey
+    ; ---------------------------------
+    ; SCREEN 3: MAP WINDOW, columns 20-39
+    ; ---------------------------------
+ 
+    mov ax, 20
+    push ax                     ; starting column = 20
+    call DrawMap
+    call WaitKey
+ 
+    ; ---------------------------------
+    ; SCREEN 4: MAP WINDOW, columns 40-59 + GETTILE TEST
+    ; ---------------------------------
+ 
+    mov ax, 40
+    push ax                     ; starting column = 40
+    call DrawMap
+ 
+    ; GetTile test 1: pixel (48,160) should be GROUND
+    mov ax, 48
+    push ax                     ; px
+    mov ax, 160
+    push ax                     ; py
+    call GetTile
+ 
+    mov cx, COLOR_GREEN         ; assume pass
+    cmp al, TILE_GROUND
+    je gettile_test1_show
+    mov cx, COLOR_RED           ; failed
+ 
+gettile_test1_show:
+    mov ax, 0
+    push ax                     ; x = 0
+    push ax                     ; y = 0
+    mov ax, 16
+    push ax                     ; width
+    push ax                     ; height
+    push cx                     ; colour
+    call FillRect
+ 
+    ; GetTile test 2: pixel (912,100) is beyond the screen, should be FLAG
+    mov ax, 912
+    push ax                     ; px
+    mov ax, 100
+    push ax                     ; py
+    call GetTile
+ 
+    mov cx, COLOR_GREEN         ; assume pass
+    cmp al, TILE_FLAG
+    je gettile_test2_show
+    mov cx, COLOR_RED           ; failed
+ 
+gettile_test2_show:
+    mov ax, 20
+    push ax                     ; x = 20
+    mov ax, 0
+    push ax                     ; y = 0
+    mov ax, 16
+    push ax                     ; width
+    push ax                     ; height
+    push cx                     ; colour
+    call FillRect
+ 
+    call WaitKey
+ 
+    ; ---------------------------------
+    ; SCREEN 5: CHANGE WORKING MAP (3 bricks in the air)
+    ; ---------------------------------
+ 
+    mov byte [working_map + MAP_WIDTH * 9 + 3], TILE_BRICK
+    mov byte [working_map + MAP_WIDTH * 9 + 4], TILE_BRICK
+    mov byte [working_map + MAP_WIDTH * 9 + 5], TILE_BRICK
+ 
+    mov ax, 0
+    push ax                     ; starting column = 0
+    call DrawMap
+    call WaitKey
+ 
+    ; ---------------------------------
+    ; SCREEN 6: ResetMap restores original, bricks disappear
+    ; ---------------------------------
+ 
+    call ResetMap
+ 
+    mov ax, 0
+    push ax                     ; starting column = 0
+    call DrawMap
+    call WaitKey
+ 
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+
+; COLOUR TABLES
+game_colour_table:
+    db COL_SKY, COL_GROUND, COL_BRICK, COL_PIPE
+    db COL_HERO, COL_ENEMY, COL_TEXT, COL_HUD
+ 
+color_table:
+    db COLOR_BLACK, COLOR_BLUE, COLOR_GREEN, COLOR_CYAN
+    db COLOR_RED, COLOR_MAGENTA, COLOR_BROWN, COLOR_LIGHTGRAY
+    db COLOR_DARKGRAY, COLOR_LIGHTBLUE, COLOR_LIGHTGREEN, COLOR_LIGHTCYAN
+    db COLOR_LIGHTRED, COLOR_PINK, COLOR_YELLOW, COLOR_WHITE
+
+
+; =================================
+; PUT PIXEL
+; =================================
+; Parameters (push in this order): x, y, colour
+; [bp+8] = x, [bp+6] = y, [bp+4] = colour
+; Draws into ES:DI (frame buffer or video memory). No clipping here:
+; callers (FillRect, DrawSprite) clip BEFORE calling it.
+ 
+; ---------------------------------------------------------------
+; Name     : PutPixel
+; Purpose  : Writes one pixel at offset y*320 + x (shifts: y*256 + y*64)
+; Inputs   : stack: x, y, colour; ES = target segment
+; Outputs  : pixel written
+; Registers changed: none
+; ---------------------------------------------------------------
+PutPixel:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push di
+ 
+    mov ax, [bp+6]       ; AX = y
+    mov bx, ax           ; BX = y ki copy
+    mov cl, 8
+    shl ax, cl           ; AX = y * 256
+    mov cl, 6
+    shl bx, cl           ; BX = y * 64
+    add ax, bx           ; AX = y * 320
+    add ax, [bp+8]       ; AX = y * 320 + x
+    mov di, ax           ; DI = pixel ka offset
+    mov ax, [bp+4]       ; AX = colour
+    mov [es:di], al      ; pixel likh do
+ 
+    pop di
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6                ; 3 parameters = 6 bytes clean
+ 
+ 
+; =================================
+; FILL RECT
+; =================================
+; Parameters (push in this order): x, y, width, height, colour
+; [bp+12] = x, [bp+10] = y, [bp+8] = width, [bp+6] = height, [bp+4] = colour
+; x and y are SIGNED. The rectangle is clipped to the screen, then each
+; row is filled with one REP STOSB (much faster than PutPixel per pixel).
+ 
+; ---------------------------------------------------------------
+; Name     : FillRect
+; Purpose  : Fills a rectangle, clipped to the screen, one REP STOSB per row
+; Inputs   : stack: x, y, width, height, colour (x, y signed)
+; Outputs  : rectangle drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+FillRect:
+    push bp
+    mov bp, sp
+ 
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+ 
+    mov si, [bp+12]      ; SI = left   (x)
+    mov bx, si
+    add bx, [bp+8]       ; BX = right  (x + width)
+    mov dx, [bp+10]      ; DX = top    (y)
+    mov di, dx
+    add di, [bp+6]       ; DI = bottom (y + height)
+ 
+    ; --- clip against the 4 screen edges ---
+    cmp si, 0
+    jge fill_left_ok
+    xor si, si           ; left < 0 -> start at 0
+fill_left_ok:
+    cmp dx, 0
+    jge fill_top_ok
+    xor dx, dx           ; top < 0 -> start at 0
+fill_top_ok:
+    cmp bx, SCREEN_WIDTH
+    jle fill_right_ok
+    mov bx, SCREEN_WIDTH ; right > 320 -> stop at 320
+fill_right_ok:
+    cmp di, SCREEN_HEIGHT
+    jle fill_bottom_ok
+    mov di, SCREEN_HEIGHT ; bottom > 200 -> stop at 200
+fill_bottom_ok:
+ 
+    ; --- nothing left to draw? ---
+    cmp si, bx
+    jge fill_done
+    cmp dx, di
+    jge fill_done
+ 
+    sub bx, si           ; BX = visible width
+    sub di, dx           ; DI = visible height
+    mov ax, dx           ; AX = first row (y)
+    mov dx, di           ; DX = rows left to draw
+ 
+    ; DI = y * 320 + x   (y*320 = y*256 + y*64)
+    mov di, ax
+    mov cl, 8
+    shl ax, cl           ; y * 256
+    mov cl, 6
+    shl di, cl           ; y * 64
+    add ax, di
+    add ax, si           ; + x
+    mov di, ax           ; DI = offset of the first pixel
+ 
+    mov ax, [bp+4]       ; AL = colour
+    cld
+ 
+fill_row_loop:
+    mov cx, bx           ; CX = pixels in this row
+    push di              ; remember start of the row
+    rep stosb            ; ES:DI = AL, CX times
+    pop di
+    add di, SCREEN_WIDTH ; next row
+    dec dx
+    jnz fill_row_loop
+ 
+fill_done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10               ; 5 parameters = 10 bytes
