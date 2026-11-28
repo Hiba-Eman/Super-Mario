@@ -951,3 +951,618 @@ gettile_done:
     pop bx
     pop bp
     ret 4
+; ---- sprite flags / sizes ----
+SPRITE_NORMAL       EQU 0
+SPRITE_MIRROR       EQU 1       ; flip left <-> right (facing left)
+SPRITE_BLINK        EQU 2       ; draw only on every second frame
+SPRITE_HALF         EQU 4       ; draw every second pixel (half transparent)
+
+SPRITE_WIDTH        EQU 16
+SPRITE_HEIGHT       EQU 16
+
+SUPER_SPRITE_WIDTH  EQU 16
+SUPER_SPRITE_HEIGHT EQU 32
+
+SPRITE_TRANSPARENT  EQU 0
+SPRITE_SUPER        EQU 8       ; sprite is 16 x 32 instead of 16 x 16
+
+; ---- variable ----
+clock_ticks     dw 0            ; counts frames (used for blinking and animation)
+
+sprite_mario_stand:
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0
+    db 0,0,0,0,6,6,0,0,0,0,6,6,0,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+sprite_mario_run:
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,0,0,0,0,0,0
+    db 0,0,0,1,1,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,6,6,6,0,0,0,0,6,6,6,0,0,0,0,0
+    db 6,6,6,0,0,0,0,0,0,6,6,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+sprite_mario_jump:
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,4,4,0,4,4,1,1,1,4,4,0,4,4,0,0
+    db 4,4,4,4,4,4,1,1,1,4,4,4,4,4,4,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,6,6,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,6,6,0,0,0,0,0,0,0,6,6,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+sprite_goomba_walk:
+    db 0,0,0,6,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,6,6,6,6,6,6,6,6,6,6,6,6,0,0,0
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 6,6,6,6,12,12,6,6,6,6,12,12,6,6,0,0
+    db 6,6,6,6,12,12,6,6,6,6,12,12,6,6,0,0
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 0,6,6,6,6,6,6,6,6,6,6,6,6,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,6,6,6,6,6,6,6,6,6,6,6,6,0,0,0
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 6,6,6,6,0,0,6,6,6,6,0,0,6,6,0,0
+    db 6,6,6,0,0,0,0,6,6,0,0,0,0,6,0,0
+
+sprite_goomba_flat:
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,6,0,0,0
+    db 0,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 6,6,6,6,12,12,6,6,6,6,12,12,6,6,6,0
+    db 6,6,6,6,12,12,6,6,6,6,12,12,6,6,6,0
+    db 0,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,6,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,0,0,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,0,0,0,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+sprite_koopa_walk:
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,6,6,6,2,2,2,2,2,2,6,6,6,0,0,0
+    db 0,6,6,2,2,2,2,2,2,2,2,6,6,0,0,0
+    db 0,6,2,2,2,2,2,2,2,2,2,2,6,6,0,0
+    db 0,6,2,2,2,2,2,2,2,2,2,2,6,6,0,0
+    db 0,6,2,2,2,2,2,2,2,2,2,2,6,6,0,0
+    db 0,6,6,2,2,2,2,2,2,2,2,6,6,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,0,6,12,12,6,6,12,12,6,0,0,0,0,0
+    db 0,0,0,6,12,12,6,6,12,12,6,0,0,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,6,6,0,0,0,0,0,0,6,6,0,0,0,0
+    db 0,0,6,6,6,6,0,0,6,6,6,6,0,0,0,0
+
+sprite_koopa_shell:
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,6,6,2,2,2,2,6,6,0,0,0,0,0
+    db 0,0,6,6,2,2,2,2,2,2,6,6,0,0,0,0
+    db 0,6,6,2,2,2,2,2,2,2,2,6,6,0,0,0
+    db 0,6,2,2,2,2,2,2,2,2,2,2,6,0,0,0
+    db 6,6,2,2,2,2,2,2,2,2,2,2,6,6,0,0
+    db 6,6,2,2,6,6,2,2,6,6,2,2,6,6,0,0
+    db 6,6,2,2,6,6,2,2,6,6,2,2,6,6,0,0
+    db 6,6,2,2,2,2,2,2,2,2,2,2,6,6,0,0
+    db 6,6,6,2,2,2,2,2,2,2,2,6,6,6,0,0
+    db 0,6,6,6,2,2,2,2,2,2,6,6,6,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,0,0,6,6,6,6,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+sprite_mushroom:
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,6,0,0,0,0,0
+    db 0,0,6,6,6,4,4,4,4,6,6,6,0,0,0,0
+    db 0,6,6,6,4,4,4,4,4,4,6,6,6,0,0,0
+    db 6,6,6,4,4,4,4,4,4,4,4,6,6,6,0,0
+    db 6,6,4,4,4,4,4,4,4,4,4,4,6,6,0,0
+    db 6,6,4,4,4,4,6,6,4,4,4,4,6,6,0,0
+    db 6,6,4,4,4,4,6,6,4,4,4,4,6,6,0,0
+    db 0,6,6,4,4,4,4,4,4,4,4,6,6,0,0,0
+    db 0,0,6,6,6,6,6,6,6,6,6,6,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,6,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0
+    db 0,0,0,0,0,6,6,6,6,0,0,0,0,0,0,0
+
+sprite_coin:
+    db 0,0,0,0,0,14,14,14,14,0,0,0,0,0,0,0
+    db 0,0,0,0,14,14,14,14,14,14,0,0,0,0,0,0
+    db 0,0,0,14,14,0,0,0,0,14,14,0,0,0,0,0
+    db 0,0,14,14,0,0,0,0,0,0,14,14,0,0,0,0
+    db 0,14,14,0,0,0,0,0,0,0,0,14,14,0,0,0
+    db 0,14,14,0,0,0,0,0,0,0,0,14,14,0,0,0
+    db 14,14,0,0,0,0,0,0,0,0,0,0,14,14,0,0
+    db 14,14,0,0,0,0,0,0,0,0,0,0,14,14,0,0
+    db 14,14,0,0,0,0,0,0,0,0,0,0,14,14,0,0
+    db 14,14,0,0,0,0,0,0,0,0,0,0,14,14,0,0
+    db 0,14,14,0,0,0,0,0,0,0,0,14,14,0,0,0
+    db 0,14,14,0,0,0,0,0,0,0,0,14,14,0,0,0
+    db 0,0,14,14,0,0,0,0,0,0,14,14,0,0,0,0
+    db 0,0,0,14,14,0,0,0,0,14,14,0,0,0,0,0
+    db 0,0,0,0,14,14,14,14,14,14,0,0,0,0,0,0
+    db 0,0,0,0,0,14,14,14,14,0,0,0,0,0,0,0
+
+sprite_super_stand:
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0
+    db 0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0
+    db 0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0
+    db 0,0,0,0,6,6,0,0,0,0,6,6,0,0,0,0
+    db 0,0,0,0,6,6,0,0,0,0,6,6,0,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+    db 0,0,0,6,6,6,0,0,0,0,6,6,6,0,0,0
+
+sprite_super_run:
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,4,4,0,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,4,4,4,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,0,0,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,0,0,0,0,0,0
+    db 0,0,0,1,1,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,0,1,1,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,0,1,1,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,6,6,6,0,0,0,0,6,6,6,0,0,0,0,0
+    db 0,6,6,6,0,0,0,0,6,6,6,0,0,0,0,0
+    db 0,6,6,6,0,0,0,0,6,6,6,0,0,0,0,0
+    db 6,6,6,0,0,0,0,0,0,6,6,0,0,0,0,0
+    db 6,6,6,0,0,0,0,0,0,6,6,0,0,0,0,0
+
+sprite_super_jump:
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,0,4,4,4,4,4,4,4,4,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,0,6,6,6,12,12,12,6,12,0,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,6,12,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,6,12,6,12,12,12,12,12,6,12,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,0,0,6,12,12,12,12,12,6,6,0,0,0,0,0
+    db 0,4,4,0,4,4,1,1,1,4,4,0,4,4,0,0
+    db 0,4,4,0,4,4,1,1,1,4,4,0,4,4,0,0
+    db 0,4,4,0,4,4,1,1,1,4,4,0,4,4,0,0
+    db 4,4,4,4,4,4,1,1,1,4,4,4,4,4,4,0
+    db 4,4,4,4,4,4,1,1,1,4,4,4,4,4,4,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,4,4,4,1,1,1,1,4,4,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,0,1,1,14,1,1,14,1,1,0,0,0,0
+    db 0,0,0,6,6,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,0,6,6,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,0,6,6,1,1,1,1,1,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,0,6,6,6,0,0,0,0,6,6,6,0,0,0,0
+    db 0,6,6,0,0,0,0,0,0,0,6,6,0,0,0,0
+    db 0,6,6,0,0,0,0,0,0,0,6,6,0,0,0,0
+    db 0,6,6,0,0,0,0,0,0,0,6,6,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+; Parameters (push in this order): x, y, sprite address, flags
+;   [bp+10] = x   [bp+8] = y   [bp+6] = sprite address   [bp+4] = flags
+; flags: SPRITE_MIRROR (1), SPRITE_BLINK (2), SPRITE_HALF (4), SPRITE_SUPER (8)
+; Colour 0 is transparent. Every pixel is clipped against all four screen
+; edges (x and y are signed), so nothing is ever written outside ES.
+; Needs: PutPixel (Module 2), clock_ticks, SCREEN_WIDTH / SCREEN_HEIGHT.
+
+; ---------------------------------------------------------------
+; Name     : DrawSprite
+; Purpose  : Draws a 16x16 or 16x32 sprite; colour 0 transparent;
+;            mirror, blink, half-transparent; clipped at all edges
+; Inputs   : stack: x, y, sprite address, flags
+; Outputs  : sprite drawn into ES
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawSprite:
+    push bp
+    mov bp, sp
+
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    sub sp, 14
+
+    ; Store parameters in local variables
+    mov ax, [bp+10]
+    mov [bp-14], ax         ; sprite x
+
+    mov ax, [bp+8]
+    mov [bp-16], ax         ; sprite y
+
+    mov ax, [bp+6]
+    mov [bp-18], ax         ; sprite address
+
+    mov ax, [bp+4]
+    mov [bp-20], ax         ; sprite flags
+
+    mov word [bp-22], 0     ; row = 0
+
+    ; BLINK: draw only on every second frame
+    test word [bp-20], SPRITE_BLINK
+    jz sprite_row_start
+
+    test word [clock_ticks], 1
+    jz sprite_done
+
+sprite_row_start:
+
+    ; Check sprite height (16 or 32 rows)
+    test word [bp-20], SPRITE_SUPER
+    jz sprite_small_height
+
+    cmp word [bp-22], SUPER_SPRITE_HEIGHT
+    jae sprite_done
+    jmp sprite_height_checked
+
+sprite_small_height:
+    cmp word [bp-22], SPRITE_HEIGHT
+    jae sprite_done
+
+sprite_height_checked:
+
+    mov word [bp-24], 0     ; column = 0
+
+sprite_column_loop:
+
+    cmp word [bp-24], SPRITE_WIDTH
+    jae sprite_next_row
+
+    ; HALF: skip alternate pixels (checkerboard)
+    test word [bp-20], SPRITE_HALF
+    jz sprite_find_pixel
+
+    mov ax, [bp-22]
+    add ax, [bp-24]
+    test al, 1
+    jnz sprite_next_pixel
+
+sprite_find_pixel:
+
+    ; Calculate source column
+    mov ax, [bp-24]
+
+    ; MIRROR: reverse source column (15 - column)
+    test word [bp-20], SPRITE_MIRROR
+    jz sprite_source_ready
+
+    mov bx, 15
+    sub bx, ax
+    mov ax, bx
+
+sprite_source_ready:
+
+    ; Address = sprite + row*16 + column
+    mov bx, [bp-22]
+    mov cl, 4
+    shl bx, cl
+    add bx, ax
+    add bx, [bp-18]
+
+    mov si, bx
+    mov al, [si]
+
+    ; Skip transparent pixels
+    cmp al, SPRITE_TRANSPARENT
+    je sprite_next_pixel
+
+    mov [bp-26], al         ; save pixel colour
+
+    ; Calculate screen X
+    mov ax, [bp-14]
+    add ax, [bp-24]
+
+    cmp ax, 0
+    jl sprite_next_pixel
+
+    cmp ax, SCREEN_WIDTH
+    jge sprite_next_pixel
+
+    mov di, ax              ; save screen X
+
+    ; Calculate screen Y
+    mov ax, [bp-16]
+    add ax, [bp-22]
+
+    cmp ax, 0
+    jl sprite_next_pixel
+
+    cmp ax, SCREEN_HEIGHT
+    jge sprite_next_pixel
+
+    ; Draw pixel using PutPixel
+    push di                 ; x
+    push ax                 ; y
+
+    xor ax, ax
+    mov al, [bp-26]
+    push ax                 ; colour
+
+    call PutPixel
+
+sprite_next_pixel:
+
+    inc word [bp-24]
+    jmp sprite_column_loop
+
+sprite_next_row:
+
+    inc word [bp-22]
+    jmp sprite_row_start
+
+sprite_done:
+
+    add sp, 14
+
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+
+    ret 8
+
+; ---------------------------------------------------------------
+; Name     : DrawSpriteTable
+; Purpose  : Draws a list of sprites (x, y, address, flags per entry)
+; Inputs   : stack: table address, count
+; Outputs  : sprites drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawSpriteTable:
+    push bp
+    mov bp, sp
+
+    push cx
+    push si
+
+    mov si, [bp+6]
+    mov cx, [bp+4]
+
+sprite_table_loop:
+    push word [si]              ; x
+    push word [si+2]            ; y
+    push word [si+4]            ; sprite address
+    push word [si+6]            ; flags
+    call DrawSprite
+    add si, 8                   ; next entry
+    loop sprite_table_loop
+
+    pop si
+    pop cx
+    pop bp
+    ret 4
+
+; Each entry = 4 words: x, y, sprite address, flags  (8 bytes)
+gallery_table:
+    ; Row 1 - small sprites, facing right
+    dw   8,   8, sprite_mario_stand, SPRITE_NORMAL
+    dw  32,   8, sprite_mario_run,   SPRITE_NORMAL
+    dw  56,   8, sprite_mario_jump,  SPRITE_NORMAL
+    dw  80,   8, sprite_goomba_walk, SPRITE_NORMAL
+    dw 104,   8, sprite_goomba_flat, SPRITE_NORMAL
+    dw 128,   8, sprite_koopa_walk,  SPRITE_NORMAL
+    dw 152,   8, sprite_koopa_shell, SPRITE_NORMAL
+    dw 176,   8, sprite_mushroom,    SPRITE_NORMAL
+    dw 200,   8, sprite_coin,        SPRITE_NORMAL
+
+    ; Row 2 - the same sprites MIRRORED (facing left)
+    dw   8,  32, sprite_mario_stand, SPRITE_MIRROR
+    dw  32,  32, sprite_mario_run,   SPRITE_MIRROR
+    dw  56,  32, sprite_mario_jump,  SPRITE_MIRROR
+    dw  80,  32, sprite_goomba_walk, SPRITE_MIRROR
+    dw 104,  32, sprite_goomba_flat, SPRITE_MIRROR
+    dw 128,  32, sprite_koopa_walk,  SPRITE_MIRROR
+    dw 152,  32, sprite_koopa_shell, SPRITE_MIRROR
+    dw 176,  32, sprite_mushroom,    SPRITE_MIRROR
+    dw 200,  32, sprite_coin,        SPRITE_MIRROR
+
+    ; Row 3 - Super Mario 16 x 32: stand, run, jump (right) and mirrored
+    dw   8,  60, sprite_super_stand, SPRITE_SUPER
+    dw  32,  60, sprite_super_run,   SPRITE_SUPER
+    dw  56,  60, sprite_super_jump,  SPRITE_SUPER
+    dw 104,  60, sprite_super_stand, SPRITE_SUPER | SPRITE_MIRROR
+    dw 128,  60, sprite_super_run,   SPRITE_SUPER | SPRITE_MIRROR
+    dw 152,  60, sprite_super_jump,  SPRITE_SUPER | SPRITE_MIRROR
+
+    ; Row 4 - HALF transparent (on the dark strip)
+    dw   8, 108, sprite_mario_stand, SPRITE_HALF
+    dw  32, 108, sprite_mushroom,    SPRITE_HALF
+    dw  64, 104, sprite_super_stand, SPRITE_SUPER | SPRITE_HALF
+gallery_end:
+
+GALLERY_COUNT EQU (gallery_end - gallery_table) / 8
+
+clip_table:
+    ; left edge
+    dw  -8,  60, sprite_mario_stand, SPRITE_NORMAL
+    dw -12,  90, sprite_goomba_walk, SPRITE_NORMAL
+    dw -10, 120, sprite_super_stand, SPRITE_SUPER
+    ; right edge
+    dw 312,  60, sprite_mario_stand, SPRITE_MIRROR
+    dw 308,  90, sprite_koopa_walk,  SPRITE_MIRROR
+    dw 310, 120, sprite_super_run,   SPRITE_SUPER | SPRITE_MIRROR
+    ; top edge
+    dw  60,  -8, sprite_mushroom,    SPRITE_NORMAL
+    dw 110, -12, sprite_coin,        SPRITE_NORMAL
+    dw 160, -16, sprite_super_stand, SPRITE_SUPER
+    ; bottom edge
+    dw  60, 192, sprite_goomba_walk, SPRITE_NORMAL
+    dw 110, 196, sprite_koopa_shell, SPRITE_NORMAL
+    dw 160, 184, sprite_super_jump,  SPRITE_SUPER
+    ; four corners
+    dw  -8,  -8, sprite_mario_run,   SPRITE_NORMAL
+    dw 312,  -8, sprite_mario_jump,  SPRITE_MIRROR
+    dw  -8, 192, sprite_koopa_shell, SPRITE_NORMAL
+    dw 312, 192, sprite_coin,        SPRITE_NORMAL
+    ; completely outside the screen: nothing may be drawn
+    dw -16,  40, sprite_mario_stand, SPRITE_NORMAL
+    dw 320,  40, sprite_mario_stand, SPRITE_NORMAL
+    dw 200, -16, sprite_mario_stand, SPRITE_NORMAL
+    dw 240, 200, sprite_mario_stand, SPRITE_NORMAL
+    dw -300, -300, sprite_super_stand, SPRITE_SUPER
+    dw 500, 500, sprite_super_stand, SPRITE_SUPER
+clip_end:
+
+CLIP_COUNT EQU (clip_end - clip_table) / 8
+
+; ---------------------------------------------------------------
+; Name     : SpriteGalleryDemo
+; Purpose  : Module 4 test: every sprite normal, mirrored, Super and
+;            half-transparent
+; Inputs   : ES = target segment (video memory)
+; Outputs  : drawn on screen, waits for a key
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+SpriteGalleryDemo:
+    push ax
+    mov ax, COL_SKY
+    push ax
+    call ClearScreen
+
+    ; dark strip behind the half-transparent sprites
+    mov ax, 0
+    push ax                     ; x
+    mov ax, 100
+    push ax                     ; y
+    mov ax, 120
+    push ax                     ; width
+    mov ax, 40
+    push ax                     ; height
+    mov ax, COLOR_DARKGRAY
+    push ax                     ; colour
+    call FillRect
+
+    mov ax, gallery_table
+    push ax                     ; address of the table
+    mov ax, GALLERY_COUNT
+    push ax                     ; number of sprites in the table
+    call DrawSpriteTable
+
+    call WaitKey
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : ClippingDemo
+; Purpose  : Module 4 test: sprites partly / fully outside all four
+;            screen edges (nothing may wrap around)
+; Inputs   : ES = target segment (video memory)
+; Outputs  : drawn on screen, waits for a key
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+ClippingDemo:
+    push ax
+    mov ax, COL_SKY
+    push ax
+    call ClearScreen
+
+    mov ax, clip_table
+    push ax
+    mov ax, CLIP_COUNT
+    push ax
+    call DrawSpriteTable
+
+    call WaitKey
+    pop ax
+    ret
