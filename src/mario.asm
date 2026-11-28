@@ -546,3 +546,408 @@ fill_done:
     pop ax
     pop bp
     ret 10               ; 5 parameters = 10 bytes
+
+; =================================
+; LEVEL MAP (60 columns x 12 rows)
+; =================================
+ 
+original_map:
+    ; Level layout (Section 5.15), tile codes of Appendix A.2:
+    ;   pits: cols 22-24 (3 wide) and 48-49 (2 wide)
+    ;   pipes: cols 30-31 (2 high), cols 46-47 (3 high)
+    ;   "?" coin: (5,8) (6,16) (6,26)   "?" mushroom: (6,14) early, (6,38)
+    ;   bricks: row 7 cols 8-10, row 6 cols 40-42
+    ;   11 coins (some above both pits and high on the blocks)
+    ;   4 stair steps cols 50-53, flag pole col 57 rows 2-8 + base block
+
+    ; Row 0 - reserved for HUD
+    times MAP_WIDTH db TILE_SKY
+
+    ; Row 1
+    times MAP_WIDTH db TILE_SKY
+
+    ; Row 2 - top of the flag pole
+    times 57 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 3 - flag pole
+    times 57 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 4 - high coins (on the blocks / bricks), flag pole
+    times 14 db TILE_SKY
+    db TILE_COIN                                ; col 14
+    db TILE_SKY
+    db TILE_COIN                                ; col 16
+    times 24 db TILE_SKY
+    db TILE_COIN                                ; col 41
+    times 15 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 5 - "?" coin block above the bricks, flag pole
+    times 8 db TILE_SKY
+    db TILE_Q_COIN                              ; col 8
+    times 48 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 6 - block group, "?" blocks, bricks, top stair, flag pole
+    times 13 db TILE_SKY
+    db TILE_BRICK, TILE_Q_MUSHROOM, TILE_BRICK, TILE_Q_COIN, TILE_BRICK   ; cols 13-17
+    times 8 db TILE_SKY
+    db TILE_Q_COIN                              ; col 26
+    times 11 db TILE_SKY
+    db TILE_Q_MUSHROOM                          ; col 38
+    db TILE_SKY
+    db TILE_BRICK, TILE_BRICK, TILE_BRICK       ; cols 40-42
+    times 10 db TILE_SKY
+    db TILE_STAIR                               ; col 53
+    times 3 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 7 - bricks, coins above pit 1, pipe 2 top, coins above pit 2, stairs
+    times 8 db TILE_SKY
+    db TILE_BRICK, TILE_BRICK, TILE_BRICK       ; cols 8-10
+    times 11 db TILE_SKY
+    db TILE_COIN, TILE_COIN, TILE_COIN          ; cols 22-24 (above pit 1)
+    times 21 db TILE_SKY
+    db TILE_PIPE_TL, TILE_PIPE_TR               ; cols 46-47
+    db TILE_COIN, TILE_COIN                     ; cols 48-49 (above pit 2)
+    times 2 db TILE_SKY
+    db TILE_STAIR, TILE_STAIR                   ; cols 52-53
+    times 3 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 8 - pipe 1 top, pipe 2 middle, stairs, flag pole (bottom)
+    times 30 db TILE_SKY
+    db TILE_PIPE_TL, TILE_PIPE_TR               ; cols 30-31
+    times 14 db TILE_SKY
+    db TILE_PIPE_BL, TILE_PIPE_BR               ; cols 46-47
+    times 3 db TILE_SKY
+    db TILE_STAIR, TILE_STAIR, TILE_STAIR       ; cols 51-53
+    times 3 db TILE_SKY
+    db TILE_FLAG
+    times 2 db TILE_SKY
+
+    ; Row 9 - coins under the bricks, pipe bottoms, stairs, pole base
+    times 8 db TILE_SKY
+    db TILE_COIN, TILE_COIN, TILE_COIN          ; cols 8-10
+    times 19 db TILE_SKY
+    db TILE_PIPE_BL, TILE_PIPE_BR               ; cols 30-31
+    times 14 db TILE_SKY
+    db TILE_PIPE_BL, TILE_PIPE_BR               ; cols 46-47
+    times 2 db TILE_SKY
+    db TILE_STAIR, TILE_STAIR, TILE_STAIR, TILE_STAIR   ; cols 50-53
+    times 3 db TILE_SKY
+    db TILE_STAIR                               ; col 57: base block of the pole
+    times 2 db TILE_SKY
+
+    ; Row 10 - ground with two pits
+    times 22 db TILE_GROUND
+    times 3 db TILE_SKY                         ; pit 1: cols 22-24
+    times 23 db TILE_GROUND
+    times 2 db TILE_SKY                         ; pit 2: cols 48-49
+    times 10 db TILE_GROUND
+
+    ; Row 11 - ground with the same pits
+    times 22 db TILE_GROUND
+    times 3 db TILE_SKY
+    times 23 db TILE_GROUND
+    times 2 db TILE_SKY
+    times 10 db TILE_GROUND
+
+; Safety check: assembler gives an error if the table is not exactly MAP_SIZE bytes
+times (MAP_SIZE - ($ - original_map)) db 0
+times (($ - original_map) - MAP_SIZE) db 0
+ 
+; Working copy of the level (game isi ko change karta hai)
+working_map:
+    times MAP_SIZE db 0
+
+
+; =================================
+; RESET MAP
+; =================================
+; Copies original_map into working_map using REP MOVSB
+ 
+; ---------------------------------------------------------------
+; Name     : ResetMap
+; Purpose  : Copies original_map into working_map with REP MOVSB
+; Inputs   : none
+; Outputs  : working_map restored
+; Registers changed: none
+; ---------------------------------------------------------------
+ResetMap:
+    push cx
+    push si
+    push di
+    push es
+ 
+    push ds
+    pop es               ; ES = DS (movsb copies DS:SI -> ES:DI)
+ 
+    mov si, original_map
+    mov di, working_map
+    mov cx, MAP_SIZE
+ 
+    cld
+    rep movsb
+ 
+    pop es
+    pop di
+    pop si
+    pop cx
+    ret
+ 
+ 
+; =================================
+; DRAW TILE AT PIXEL POSITION
+; =================================
+; Parameters (push in this order): x, y, tile_code    (x, y in PIXELS, signed)
+; [bp+8] = x, [bp+6] = y, [bp+4] = tile code
+; Used by the scrolling map: x can be negative / beyond 320 (FillRect clips).
+ 
+; ---------------------------------------------------------------
+; Name     : DrawTileXY
+; Purpose  : Draws one tile at a pixel position (clipped): coloured square, flag pole or coin
+; Inputs   : stack: x, y, tile code
+; Outputs  : tile drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawTileXY:
+    push bp
+    mov bp, sp
+ 
+    push ax
+    push bx
+    push cx
+ 
+    mov bx, [bp+4]       ; BX = tile code
+    cmp bx, TILE_FLAG
+    jbe tilexy_code_ok
+    mov bx, TILE_SKY     ; unknown tile code -> draw sky
+ 
+tilexy_code_ok:
+    cmp bx, TILE_FLAG
+    je tilexy_flag
+    cmp bx, TILE_COIN
+    je tilexy_coin
+    mov cl, [tile_colours + bx]   ; CL = colour of this tile
+    mov ch, 0                     ; CX = colour
+ 
+    push word [bp+8]     ; x
+    push word [bp+6]     ; y
+    mov ax, TILE_WIDTH
+    push ax              ; width
+    mov ax, TILE_HEIGHT
+    push ax              ; height
+    push cx              ; colour
+    call FillRect
+    jmp tilexy_done
+
+tilexy_flag:                     ; flag pole: sky + thin pole in the middle
+    push word [bp+8]
+    push word [bp+6]
+    push word TILE_WIDTH
+    push word TILE_HEIGHT
+    push word COL_SKY
+    call FillRect
+    mov ax, [bp+8]
+    add ax, 6
+    push ax
+    push word [bp+6]
+    push word 4
+    push word TILE_HEIGHT
+    push word COL_FLAG
+    call FillRect
+    jmp tilexy_done
+
+tilexy_coin:                     ; coin: sky + coin sprite
+    push word [bp+8]
+    push word [bp+6]
+    push word TILE_WIDTH
+    push word TILE_HEIGHT
+    push word COL_SKY
+    call FillRect
+    push word [bp+8]
+    push word [bp+6]
+    push word sprite_coin
+    push word SPRITE_NORMAL
+    call DrawSprite
+
+tilexy_done:
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+ 
+ 
+; =================================
+; DRAW TILE
+; =================================
+; Parameters (push in this order): column, row, tile_code
+; [bp+8] = column, [bp+6] = row, [bp+4] = tile code
+ 
+; ---------------------------------------------------------------
+; Name     : DrawTile
+; Purpose  : Draws one tile at a map column / row
+; Inputs   : stack: column, row, tile code
+; Outputs  : tile drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawTile:
+    push bp
+    mov bp, sp
+ 
+    push ax
+    push cx
+ 
+    ; X = column * 16
+    mov ax, [bp+8]
+    mov cl, 4
+    shl ax, cl
+    push ax              ; x
+ 
+    ; Y = row * 16
+    mov ax, [bp+6]
+    shl ax, cl           ; CL is still 4
+    push ax              ; y
+ 
+    push word [bp+4]     ; tile code
+    call DrawTileXY
+ 
+    pop cx
+    pop ax
+    pop bp
+    ret 6
+ 
+ 
+; =================================
+; DRAW MAP
+; =================================
+; Parameter: starting column of the map window (0 to 40)
+; Draws 20 columns x 12 rows
+ 
+; ---------------------------------------------------------------
+; Name     : DrawMap
+; Purpose  : Draws a 20-column window of working_map
+; Inputs   : stack: first column (0..40)
+; Outputs  : map drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawMap:
+    push bp
+    mov bp, sp
+ 
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+ 
+    mov si, working_map
+    mov ax, [bp+4]
+ 
+    cmp ax, MAP_WIDTH - 20
+    jbe drawmap_valid
+    mov ax, MAP_WIDTH - 20
+ 
+drawmap_valid:
+    add si, ax
+ 
+    xor bx, bx           ; BX = map row (start at 0)
+ 
+map_row_loop:
+    xor dx, dx           ; DX = screen column (start at 0)
+    mov cx, 20           ; draw 20 columns
+ 
+map_col_loop:
+    push dx              ; column
+    push bx              ; row
+    xor ax, ax
+    mov al, [si]         ; tile code from map
+    push ax              ; tile code
+    call DrawTile
+ 
+    inc si
+    inc dx
+    loop map_col_loop
+ 
+    add si, MAP_WIDTH - 20   ; skip the 40 tiles which are not in the window
+ 
+    inc bx               ; next row
+    cmp bx, MAP_HEIGHT
+    jb map_row_loop
+ 
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+
+; =================================
+; GET TILE
+; =================================
+; Parameters (push in this order): px, py   (pixel position in the whole level)
+; [bp+6] = px, [bp+4] = py
+; Returns tile code in AL (TILE_SKY if outside the map)
+ 
+; ---------------------------------------------------------------
+; Name     : GetTile
+; Purpose  : Converts a level pixel position to a tile code (all collision uses this)
+; Inputs   : stack: px, py
+; Outputs  : AX = tile code (TILE_SKY outside the map)
+; Registers changed: AX
+; ---------------------------------------------------------------
+GetTile:
+    push bp
+    mov bp, sp
+ 
+    push bx
+    push cx
+    push dx
+    push si
+ 
+    mov ax, [bp+6]       ; AX = px
+    mov dx, [bp+4]       ; DX = py
+ 
+    mov cl, 4
+    shr ax, cl           ; column = px / 16
+    shr dx, cl           ; row = py / 16
+ 
+    cmp ax, MAP_WIDTH    ; column outside map?
+    jae gettile_invalid
+    cmp dx, MAP_HEIGHT   ; row outside map?
+    jae gettile_invalid
+ 
+    mov cx, ax           ; save column in CX
+    mov ax, dx           ; AX = row
+    mov bx, MAP_WIDTH
+    mul bx               ; AX = row * MAP_WIDTH
+    add ax, cx           ; AX = row * MAP_WIDTH + column
+ 
+    mov si, working_map
+    add si, ax
+    mov al, [si]         ; read the tile code
+    xor ah, ah           ; AX = tile code
+    jmp gettile_done
+ 
+gettile_invalid:
+    mov ax, TILE_SKY
+ 
+gettile_done:
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop bp
+    ret 4
