@@ -1819,3 +1819,227 @@ ShowFrame:
     pop cx
     pop ax
     ret
+
+; Name     : CameraDemo
+; Purpose  : Module 6 test: scrolling level, Left/Right move Mario, R = new life, Esc = leave
+; Inputs   : ES = frame buffer
+; Outputs  : runs until Esc
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+CameraDemo:
+    push ax
+    call NewGame                ; hero at start, camera_x = 0
+ 
+camera_loop:
+    mov byte [hero_moving], 0
+    call ReadKey                ; AL = scan code (0 = no key)
+ 
+    cmp al, KEY_ESCAPE
+    jne camera_check_right
+    pop ax
+    ret                         ; ESC -> leave the demo
+ 
+camera_check_right:
+    cmp al, KEY_RIGHT
+    jne camera_check_left
+    mov byte [hero_direction], 0        ; facing right
+    mov byte [hero_moving], 1
+    add word [hero_x], MOVE_SPEED
+    cmp word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
+    jbe camera_keys_done
+    mov word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH   ; right end of the level
+    jmp camera_keys_done
+ 
+camera_check_left:
+    cmp al, KEY_LEFT
+    jne camera_check_r
+    mov byte [hero_direction], 1        ; facing left
+    mov byte [hero_moving], 1
+    sub word [hero_x], MOVE_SPEED
+    jnc camera_keys_done                ; no borrow -> still >= 0
+    mov word [hero_x], 0                ; went below 0 -> clamp
+    jmp camera_keys_done
+ 
+camera_check_r:
+    cmp al, KEY_R
+    jne camera_keys_done
+    call NewLife                ; Mario back to start AND camera_x = 0
+ 
+camera_keys_done:
+    call UpdateCamera           ; follow / clamp / stop Mario at left edge
+ 
+    ; --- draw the frame (all into the frame buffer) ---
+    mov ax, COL_SKY
+    push ax
+    call ClearScreen
+ 
+    push word [camera_x]
+    call DrawMapScrolled        ; tiles from camera_x / 16, shifted by camera_x mod 16
+ 
+    call DrawEnemies            ; only those with -16 < screen_x < 320
+    call DrawHero               ; screen_x = hero_x - camera_x
+ 
+    call WaitTick
+    call ShowFrame
+    inc word [clock_ticks]
+    jmp camera_loop
+
+
+; =================================
+; DRAW MAP SCROLLED  (Module 6)
+; =================================
+; Parameter: camera_x (in pixels)
+; first column = camera_x / 16
+; pixel offset = camera_x mod 16  -> every tile is shifted LEFT by that much
+; With an offset > 0 we need 21 columns (the first and last are partly visible),
+; with offset 0 exactly 20 columns.
+; [bp+4] = camera_x, [bp-14] = number of columns to draw
+ 
+; ---------------------------------------------------------------
+; Name     : DrawMapScrolled
+; Purpose  : Draws the visible map from camera_x / 16 shifted by camera_x mod 16
+; Inputs   : stack: camera_x
+; Outputs  : map drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawMapScrolled:
+    push bp
+    mov bp, sp
+ 
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    sub sp, 2                   ; local variable [bp-14]
+ 
+    mov ax, [bp+4]              ; AX = camera_x
+    cmp ax, CAMERA_MAX
+    jbe scroll_camera_ok
+    mov ax, CAMERA_MAX          ; never scroll past the end of the level
+scroll_camera_ok:
+    mov bx, ax
+    and bx, 15                  ; BX = camera_x mod 16  (pixel offset)
+    mov cl, 4
+    shr ax, cl                  ; AX = camera_x / 16    (first map column)
+    mov si, working_map
+    add si, ax                  ; SI -> tile (row 0, first column)
+ 
+    mov word [bp-14], 20        ; 20 columns ...
+    cmp bx, 0
+    je scroll_cols_ready
+    mov word [bp-14], 21        ; ... or 21 when the first tile is cut off
+scroll_cols_ready:
+ 
+    xor dx, dx                  ; DX = y of the current row (in pixels)
+ 
+scroll_row_loop:
+    push si                     ; remember the start of this map row
+    mov di, 0
+    sub di, bx                  ; DI = x of the first tile = 0 - offset (can be negative)
+    mov cx, [bp-14]             ; CX = columns in this row
+ 
+scroll_col_loop:
+    push di                     ; x (pixels, signed)
+    push dx                     ; y (pixels)
+    xor ax, ax
+    mov al, [si]                ; tile code from the map
+    push ax
+    call DrawTileXY             ; FillRect clips the partly visible tiles
+ 
+    inc si                      ; next map column
+    add di, TILE_WIDTH          ; next tile 16 pixels to the right
+    loop scroll_col_loop
+ 
+    pop si                      ; back to the start of the row ...
+    add si, MAP_WIDTH           ; ... and down one map row
+    add dx, TILE_HEIGHT
+    cmp dx, MAP_HEIGHT * TILE_HEIGHT
+    jb scroll_row_loop
+ 
+    add sp, 2                   ; drop the local variable
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+
+; =================================
+; CAMERA (Module 6)
+; =================================
+; screen_x = world_x - camera_x
+;
+; UpdateCamera (call once per frame, after Mario has moved):
+;   1. if hero_x - camera_x > 160  ->  camera_x = hero_x - 160
+;      (the camera only ever moves RIGHT, never left)
+;   2. clamp camera_x to 0 ... CAMERA_MAX (level width - 320)
+;   3. Mario cannot walk out of the left edge: hero_x >= camera_x
+ 
+; ---------------------------------------------------------------
+; Name     : UpdateCamera
+; Purpose  : Camera rule of Section 5.3: follow past 160, clamp 0..640, never move left, stop Mario at left edge
+; Inputs   : none (hero_x and camera_x are game state)
+; Outputs  : [camera_x], [hero_x], [hero_vx] updated
+; Registers changed: flags
+; ---------------------------------------------------------------
+UpdateCamera:
+    push ax
+ 
+    mov ax, [hero_x]
+    sub ax, CAMERA_FOLLOW_X     ; AX = hero_x - 160  (negative near the start)
+    cmp ax, [camera_x]
+    jle camera_follow_done      ; signed: not past 160, or would move left -> keep camera
+    mov [camera_x], ax          ; follow Mario: his screen_x stays 160
+camera_follow_done:
+ 
+    cmp word [camera_x], CAMERA_MAX
+    jbe camera_clamp_done
+    mov word [camera_x], CAMERA_MAX     ; clamp at the right end of the level
+camera_clamp_done:
+ 
+    mov ax, [camera_x]
+    cmp [hero_x], ax
+    jae camera_hero_ok
+    mov [hero_x], ax            ; stop Mario at the left edge of the screen
+    mov byte [hero_xf], 0
+    cmp word [hero_vx], 0
+    jge camera_hero_ok
+    mov word [hero_vx], 0       ; was moving left into the edge -> stop
+camera_hero_ok:
+ 
+    pop ax
+    ret
+ 
+ 
+; ---------------------------------------------------------------
+; Name     : ResetCamera
+; Purpose  : Sets camera_x back to 0
+; Inputs   : none
+; Outputs  : [camera_x] = 0
+; Registers changed: none
+; ---------------------------------------------------------------
+ResetCamera:
+    mov word [camera_x], 0
+    ret
+ 
+ 
+; New life: Mario back to the start AND camera back to 0
+; ---------------------------------------------------------------
+; Name     : NewLife
+; Purpose  : Camera-demo reset: Mario back to the start, camera to 0
+; Inputs   : none
+; Outputs  : hero variables, [camera_x]
+; Registers changed: none
+; ---------------------------------------------------------------
+NewLife:
+    mov word [hero_x], HERO_START_X
+    mov word [hero_y], HERO_START_Y
+    mov byte [hero_direction], 0
+    mov byte [hero_moving], 0
+    call ResetCamera
+    ret
