@@ -2043,3 +2043,165 @@ NewLife:
     mov byte [hero_moving], 0
     call ResetCamera
     ret
+; ---------------------------------------------------------------
+; Name     : InstallKbd
+; Purpose  : Clears the key tables, saves the old INT 09h vector
+;            (INT 21h AH = 35h) and installs KbdISR (AH = 25h)
+; Inputs   : none
+; Outputs  : [old_keyboard_*], [keyboard_installed] = 1
+; Registers changed: none
+; ---------------------------------------------------------------
+InstallKbd:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+    push es
+
+    push ds
+    pop es
+    mov di, key_table
+    mov cx, 128                 ; 128 words = key_table + key_edge
+    xor ax, ax
+    cld
+    rep stosw
+    mov byte [kb_ext], 0
+
+    cmp byte [keyboard_installed], 0
+    jne InstallKbd_done                   ; already installed
+    mov ax, 3509h
+    int 21h                     ; ES:BX = old handler
+    mov [old_keyboard_offset], bx
+    mov [old_keyboard_segment], es
+    mov dx, KbdISR
+    mov ax, 2509h
+    int 21h
+    mov byte [keyboard_installed], 1
+InstallKbd_done:
+    pop es
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+
+; ---------------------------------------------------------------
+; Name     : KbdISR
+; Purpose  : INT 09h handler. Reads port 60h, ignores the E0h prefix,
+;            bit 7 = release, updates key_table / key_edge,
+;            acknowledges the keyboard, sends EOI, IRET
+; Inputs   : port 60h
+; Outputs  : key_table, key_edge
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+KbdISR:
+    push ax
+    push bx
+    push ds
+    push cs
+    pop ds
+
+    in al, 60h                  ; scan code
+    cmp al, 0E0h                ; arrow keys send E0h first
+    jne KbdISR_not_e0
+    mov byte [kb_ext], 1
+    jmp KbdISR_ack
+KbdISR_not_e0:
+    cmp al, 0E1h                ; Pause key prefix: ignore
+    je KbdISR_ack
+
+    mov ah, [kb_ext]
+    mov byte [kb_ext], 0
+    mov bl, al
+    and bl, 7Fh                 ; key number without the release bit
+    xor bh, bh
+    cmp ah, 0
+    je KbdISR_store
+    cmp bl, SC_LSHIFT           ; E0h + 2Ah / 36h = fake shift (NumLock)
+    je KbdISR_ack
+    cmp bl, SC_RSHIFT
+    je KbdISR_ack
+
+KbdISR_store:
+    test al, 80h                ; bit 7 = 1 -> released
+    jnz KbdISR_release
+    cmp byte [key_table + bx], 0
+    jne KbdISR_ack                    ; already held (auto-repeat)
+    mov byte [key_table + bx], 1
+    mov byte [key_edge + bx], 1
+    jmp KbdISR_ack
+KbdISR_release:
+    mov byte [key_table + bx], 0
+
+KbdISR_ack:
+    in al, 61h                  ; acknowledge the keyboard controller
+    mov ah, al
+    or al, 80h
+    out 61h, al
+    mov al, ah
+    out 61h, al
+    mov al, 20h                 ; End Of Interrupt
+    out 20h, al
+
+    pop ds
+    pop bx
+    pop ax
+    iret
+
+
+; ---------------------------------------------------------------
+; Name     : ConsumeEdge
+; Purpose  : Was this key just pressed? Clears the flag (one event
+;            per key press, auto-repeat ignored)
+; Inputs   : stack: scan code
+; Outputs  : CF = 1 if the key was newly pressed
+; Registers changed: flags
+; ---------------------------------------------------------------
+ConsumeEdge:
+    push bp
+    mov bp, sp
+    push bx
+    mov bx, [bp+4]
+    and bx, 7Fh
+    cmp byte [key_edge + bx], 0
+    je ConsumeEdge_no
+    mov byte [key_edge + bx], 0
+    pop bx
+    pop bp
+    stc
+    ret 2
+ConsumeEdge_no:
+    pop bx
+    pop bp
+    clc
+    ret 2
+
+
+; ---------------------------------------------------------------
+; Name     : UninstallKbd
+; Purpose  : Restores the original INT 09h vector (AH = 25h). Safe to
+;            call twice
+; Inputs   : none
+; Outputs  : [keyboard_installed] = 0
+; Registers changed: none
+; ---------------------------------------------------------------
+UninstallKbd:
+    cmp byte [keyboard_installed], 0
+    je UninstallKbd_done
+    push ax
+    push dx
+    push ds
+    mov dx, [old_keyboard_offset]
+    mov ax, [old_keyboard_segment]
+    mov ds, ax                  ; DS:DX = old handler
+    mov ax, 2509h
+    int 21h
+    pop ds
+    mov byte [keyboard_installed], 0
+    pop dx
+    pop ax
+UninstallKbd_done:
+    ret
