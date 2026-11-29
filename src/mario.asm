@@ -2205,3 +2205,166 @@ UninstallKbd:
     pop ax
 UninstallKbd_done:
     ret
+; --- keyboard data (key_table and key_edge together: one REP STOSW clears both) ---
+key_table       times 128 db 0
+key_edge        times 128 db 0
+
+; ---------------------------------------------------------------
+; Name     : InstallTimer
+; Purpose  : Saves the old INT 08h vector, installs TimerISR and sets
+;            the PIT to 60 Hz
+; Inputs   : none
+; Outputs  : [old_timer_*], [timer_installed] = 1
+; Registers changed: none
+; ---------------------------------------------------------------
+InstallTimer:
+    push ax
+    push bx
+    push dx
+    push es
+
+    cmp byte [timer_installed], 0
+    jne InstallTimer_done
+    mov word [tick_count], 0
+    mov word [sec_ticks], 0
+    mov word [bios_acc], 0
+    mov ax, 3508h
+    int 21h
+    mov [old_timer_offset], bx
+    mov [old_timer_segment], es
+    mov dx, TimerISR
+    mov ax, 2508h
+    int 21h
+
+    cli
+    mov al, 36h                 ; channel 0, lo/hi byte, mode 3
+    out 43h, al
+    mov al, PIT_RELOAD & 0FFh
+    out 40h, al
+    mov al, PIT_RELOAD >> 8
+    out 40h, al
+    sti
+    mov byte [timer_installed], 1
+InstallTimer_done:
+    pop es
+    pop dx
+    pop bx
+    pop ax
+    ret
+
+
+; ---------------------------------------------------------------
+; Name     : UninstallTimer
+; Purpose  : Puts the PIT back to 18.2 Hz and restores INT 08h
+; Inputs   : none
+; Outputs  : [timer_installed] = 0
+; Registers changed: none
+; ---------------------------------------------------------------
+UninstallTimer:
+    cmp byte [timer_installed], 0
+    je UninstallTimer_done
+    push ax
+    push dx
+    push ds
+
+    cli
+    mov al, 36h
+    out 43h, al
+    xor al, al                  ; reload 0 = 65536 -> 18.2 Hz
+    out 40h, al
+    out 40h, al
+    sti
+
+    mov dx, [old_timer_offset]
+    mov ax, [old_timer_segment]
+    mov ds, ax
+    mov ax, 2508h
+    int 21h
+    pop ds
+    mov byte [timer_installed], 0
+    pop dx
+    pop ax
+UninstallTimer_done:
+    ret
+
+
+; ---------------------------------------------------------------
+; Name     : TimerISR
+; Purpose  : INT 08h handler (60 Hz): counts ticks and real seconds,
+;            chains to the original BIOS handler at its own 18.2 Hz
+;            rate (every 65536 PIT counts) so the DOS clock stays right
+; Inputs   : none
+; Outputs  : [tick_count], [real_seconds]
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+TimerISR:
+    push ax
+    push ds
+    push cs
+    pop ds
+
+    inc word [tick_count]
+    inc word [sec_ticks]
+    cmp word [sec_ticks], TICKS_PER_SEC
+    jb TimerISR_nosec
+    mov word [sec_ticks], 0
+    inc word [real_seconds]
+TimerISR_nosec:
+    add word [bios_acc], PIT_RELOAD
+    jc TimerISR_chain                   ; 65536 counts passed -> BIOS tick
+    mov al, 20h                 ; otherwise only EOI
+    out 20h, al
+    pop ds
+    pop ax
+    iret
+TimerISR_chain:
+    pop ds
+    pop ax
+    jmp far [cs:old_timer_offset]   ; BIOS handler sends EOI and IRET
+
+
+; ---------------------------------------------------------------
+; Name     : WaitFrame
+; Purpose  : Waits until FRAME_TICKS timer ticks have passed since the
+;            last frame (same speed on every PC, no delay loop)
+; Inputs   : none
+; Outputs  : [last_frame_tick]
+; Registers changed: none
+; ---------------------------------------------------------------
+WaitFrame:
+    push ax
+WaitFrame_w:
+    mov ax, [tick_count]
+    sub ax, [last_frame_tick]
+    cmp ax, FRAME_TICKS
+    jb WaitFrame_w
+    mov ax, [tick_count]
+    mov [last_frame_tick], ax
+    pop ax
+    ret
+
+
+; ---------------------------------------------------------------
+; Name     : ShutdownHardware
+; Purpose  : Restores the timer (rate + vector) and the keyboard
+;            vector. Called on every exit path
+; Inputs   : none
+; Outputs  : original hardware state
+; Registers changed: none
+; ---------------------------------------------------------------
+ShutdownHardware:
+    call UninstallTimer
+    call UninstallKbd
+    ret
+
+
+; --- timer data ---
+old_timer_offset  dw 0
+old_timer_segment dw 0
+timer_installed   db 0
+tick_count        dw 0
+last_frame_tick   dw 0
+sec_ticks         dw 0
+bios_acc          dw 0
+real_seconds      dw 0
+last_sec          dw 0
