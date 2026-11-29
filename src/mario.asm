@@ -1566,3 +1566,256 @@ ClippingDemo:
     call WaitKey
     pop ax
     ret
+
+; ---------------------------------------------------------------
+; Name     : MovingSpriteDemo
+; Purpose  : Module 5 test: moving and blinking sprites with no flicker
+; Inputs   : ES = frame buffer
+; Outputs  : runs until a key is pressed
+; Registers changed: none (all saved)
+; ---------------------------------------------------------------
+MovingSpriteDemo:
+    push ax
+    push cx
+    mov word [demo_x], -SPRITE_WIDTH
+ 
+moving_loop:
+    call ReadKey
+    cmp al, 0
+    je moving_no_key
+    pop cx
+    pop ax
+    ret                         ; any key -> leave the demo
+moving_no_key:
+ 
+    ; 1. clear the frame buffer
+    mov ax, COL_SKY
+    push ax
+    call ClearScreen
+ 
+    ; ground strip
+    xor ax, ax
+    push ax                     ; x = 0
+    mov ax, 160
+    push ax                     ; y = 160
+    mov ax, SCREEN_WIDTH
+    push ax                     ; width
+    mov ax, 40
+    push ax                     ; height
+    mov ax, COL_GROUND
+    push ax                     ; colour
+    call FillRect
+ 
+    ; 2. draw everything
+    ; Mario running to the right (run / stand alternate every frame)
+    push word [demo_x]          ; x
+    mov ax, 144
+    push ax                     ; y
+    mov ax, sprite_mario_stand
+    test word [clock_ticks], 1
+    jz moving_mario_chosen
+    mov ax, sprite_mario_run
+moving_mario_chosen:
+    push ax                     ; sprite address
+    mov ax, SPRITE_NORMAL
+    push ax                     ; flags
+    call DrawSprite
+ 
+    ; Goomba walking to the left, mirrored every 4th frame (little animation)
+    mov ax, 304
+    sub ax, [demo_x]            ; x goes 320 -> -16 while Mario goes -16 -> 320
+    push ax
+    mov ax, 144
+    push ax
+    mov ax, sprite_goomba_walk
+    push ax
+    mov ax, [clock_ticks]
+    mov cl, 2
+    shr ax, cl
+    and ax, 1                   ; 0 or 1 = SPRITE_NORMAL or SPRITE_MIRROR
+    push ax
+    call DrawSprite
+ 
+    ; BLINKING super Mario (visible only on every second frame)
+    mov ax, 150
+    push ax
+    mov ax, 128
+    push ax
+    mov ax, sprite_super_stand
+    push ax
+    mov ax, SPRITE_SUPER | SPRITE_BLINK
+    push ax
+    call DrawSprite
+ 
+    ; BLINKING small Mario jumping, up in the air
+    mov ax, 210
+    push ax
+    mov ax, 80
+    push ax
+    mov ax, sprite_mario_jump
+    push ax
+    mov ax, SPRITE_BLINK
+    push ax
+    call DrawSprite
+ 
+    ; HALF-transparent super Mario (checkerboard of pixels)
+    mov ax, 90
+    push ax
+    mov ax, 128
+    push ax
+    mov ax, sprite_super_stand
+    push ax
+    mov ax, SPRITE_SUPER | SPRITE_HALF
+    push ax
+    call DrawSprite
+ 
+    ; HALF-transparent mushroom
+    mov ax, 40
+    push ax
+    mov ax, 100
+    push ax
+    mov ax, sprite_mushroom
+    push ax
+    mov ax, SPRITE_HALF
+    push ax
+    call DrawSprite
+ 
+    ; 3. wait for the timer tick, then copy the frame to the screen
+    call WaitTick
+    call ShowFrame
+    inc word [clock_ticks]      ; frame counter (blink uses this)
+ 
+    ; move Mario, wrap around at the right edge
+    add word [demo_x], MOVE_SPEED
+    cmp word [demo_x], SCREEN_WIDTH
+    jge moving_wrap
+    jmp moving_loop
+moving_wrap:
+    mov word [demo_x], -SPRITE_WIDTH
+    jmp moving_loop
+
+
+; =================================
+; ALLOCATE FRAME BUFFER
+; =================================
+; Gets 64000 bytes (4000 paragraphs) from DOS for the off-screen buffer.
+; Returns CF = 1 if it failed.
+ 
+; ---------------------------------------------------------------
+; Name     : AllocateFrameBuffer
+; Purpose  : Shrinks the .COM block to 64 KB and gets 64000 bytes from DOS for the frame buffer
+; Inputs   : none
+; Outputs  : [frame_buffer_segment], CF = 1 on failure
+; Registers changed: flags
+; ---------------------------------------------------------------
+AllocateFrameBuffer:
+    push ax
+    push bx
+    push es
+ 
+    ; A .COM program owns the whole 64 KB segment (code + data + STACK at the
+    ; top). Shrink the block to exactly that: 1000h paragraphs = 64 KB.
+    ; (If we shrank it to the program size only, the stack would end up
+    ;  inside the memory we give to the frame buffer!)
+    mov ax, cs
+    mov es, ax
+    mov bx, 1000h
+    mov ah, 4Ah
+    int 21h
+    jc allocate_failed
+ 
+    ; Allocate 64000 bytes for frame buffer
+    mov bx, FRAME_BUFFER_PARAS
+    mov ah, 48h
+    int 21h
+    jc allocate_failed
+ 
+    ; Save allocated segment
+    mov [frame_buffer_segment], ax
+    clc
+    jmp allocate_done
+ 
+allocate_failed:
+    stc
+ 
+allocate_done:
+    pop es
+    pop bx
+    pop ax
+    ret
+ 
+ 
+; =================================
+; CLEAR SCREEN / CLEAR FRAME BUFFER
+; =================================
+; Parameter: colour
+; Fills all 64000 bytes of the segment in ES with that colour using
+; REP STOSW (2 pixels per store = 32000 stores).
+ 
+; ---------------------------------------------------------------
+; Name     : ClearScreen
+; Purpose  : Fills the whole 64000-byte segment in ES with one REP STOSW
+; Inputs   : stack: colour
+; Outputs  : segment cleared
+; Registers changed: none
+; ---------------------------------------------------------------
+ClearScreen:
+    push bp
+    mov bp, sp
+    push ax
+    push cx
+    push di
+ 
+    mov ax, [bp+4]                          ; AL = colour
+    mov ah, al                              ; AX = colour,colour (2 pixels)
+    xor di, di                              ; start of the segment
+    mov cx, (SCREEN_WIDTH * SCREEN_HEIGHT) / 2   ; 32000 words
+    cld                                     ; forward direction
+    rep stosw                               ; store AX at ES:DI, CX times
+ 
+    pop di
+    pop cx
+    pop ax
+    pop bp
+    ret 2
+ 
+ 
+; =================================
+; SHOW FRAME
+; =================================
+; Copies the whole frame buffer to video memory with ONE REP MOVSW.
+; DS:SI = frame buffer (source), ES:DI = A000:0000 (destination).
+; ES is restored afterwards, so it still points to the frame buffer.
+ 
+; ---------------------------------------------------------------
+; Name     : ShowFrame
+; Purpose  : Copies the frame buffer to A000h with one REP MOVSW
+; Inputs   : [frame_buffer_segment]
+; Outputs  : screen updated
+; Registers changed: none
+; ---------------------------------------------------------------
+ShowFrame:
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+ 
+    mov ax, [frame_buffer_segment]   ; read this BEFORE we change DS
+    mov ds, ax                       ; DS = frame buffer
+    mov ax, 0A000h
+    mov es, ax                       ; ES = video memory
+    xor si, si
+    xor di, di
+    mov cx, (SCREEN_WIDTH * SCREEN_HEIGHT) / 2   ; 32000 words
+    cld
+    rep movsw                        ; copy DS:SI -> ES:DI, CX words
+ 
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
