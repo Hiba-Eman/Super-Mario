@@ -108,7 +108,16 @@ JUMP_VEL        EQU 0FA80h      ; -5.5    jump start speed (~3.8 tiles)
 JUMP_CUT        EQU 0FE00h      ; -2.0    jump cut-off (Space released)
 BOUNCE_VEL      EQU 0FD00h      ; -3.0    stomp bounce
 BOUNCE_HIGH     EQU 0FA80h      ; -5.5    stomp bounce with Space held
- 
+
+; =================================
+; MODULE 10 - CONSTANTS
+; =================================
+PIT_Y           EQU 192         ; y >= 192 -> below the map
+GROUND_Y        EQU 160         ; top of the ground (row 10)
+FLAG_COL        EQU 57
+FLAG_X          EQU FLAG_COL * 16
+BASE_Y          EQU 144         ; top of the base block under the pole
+
 ; Tile codes
 TILE_SKY         EQU 0
 TILE_GROUND      EQU 1
@@ -2601,15 +2610,531 @@ DrawHero2_out:
     pop ax
     ret
 
+; =====================================================================
+; MODULE 10 - COLLISION DETECTION
+; =====================================================================
+
+; --- Variables ---
+flag_hit        db 0
+flag_row        dw 0
+res_falling     db 0
+st_row          dw 0
+st_row1         dw 0
+st_col0         dw 0
+st_col1         dw 0
+
+; ---------------------------------------------------------------
+; Name     : SolidAt
+; Purpose  : Is the tile at this level pixel solid? Uses GetTile.
+;            Solid = ground, brick, ? blocks, empty block, pipes,
+;            stairs (codes 1..10). Left/right of the level = wall,
+;            above / below the map = air
+; Inputs   : stack: px, py
+; Outputs  : CF = 1 if solid
+; Registers changed: flags
+; ---------------------------------------------------------------
+SolidAt:
+    push bp
+    mov bp, sp
+    push ax
+    push dx
+    mov ax, [bp+6]              ; px
+    mov dx, [bp+4]              ; py
+    cmp dx, 0
+    jl SolidAt_no
+    cmp dx, MAP_HEIGHT * 16
+    jge SolidAt_no
+    cmp ax, 0
+    jl SolidAt_yes
+    cmp ax, LEVEL_WIDTH
+    jge SolidAt_yes
+    push ax
+    push dx
+    call GetTile                ; AL = tile code
+    cmp al, TILE_GROUND
+    jb SolidAt_no
+    cmp al, TILE_STAIR
+    ja SolidAt_no
+SolidAt_yes:
+    stc
+    jmp SolidAt_out
+SolidAt_no:
+    clc
+SolidAt_out:
+    pop dx
+    pop ax
+    pop bp
+    ret 4
+
+; ---------------------------------------------------------------
+; Name     : SideBlocked
+; Purpose  : Tests one column of pixels from Mario's head to his feet
+;            (every 15 pixels, so no tile is skipped)
+; Inputs   : stack: px
+; Outputs  : CF = 1 if a wall is there
+; Registers changed: flags
+; ---------------------------------------------------------------
+SideBlocked:
+    push bp
+    mov bp, sp
+    push bx
+    push dx
+    mov dx, [hero_y]
+    mov bx, dx
+    add bx, [hero_h]
+    dec bx                      ; BX = lowest pixel of Mario
+SideBlocked_l:
+    push word [bp+4]
+    push dx
+    call SolidAt
+    jc SideBlocked_hit
+    cmp dx, bx
+    jge SideBlocked_free
+    add dx, 15
+    cmp dx, bx
+    jle SideBlocked_l
+    mov dx, bx
+    jmp SideBlocked_l
+SideBlocked_free:
+    clc
+    jmp SideBlocked_out
+SideBlocked_hit:
+    stc
+SideBlocked_out:
+    pop dx
+    pop bx
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : MoveHeroY
+; Purpose  : Vertical move. Feet reach a solid tile -> stand on it,
+;            vy = 0, on_ground = 1, stomp chain = 0. Head hits a solid
+;            tile -> vy = 0 and the tile under the centre of the head
+;            is triggered (BlockHit)
+; Inputs   : none (hero data)
+; Outputs  : [hero_y], [hero_vy], [on_ground], [stomp_chain]
+; Registers changed: none
+; ---------------------------------------------------------------
+MoveHeroY:
+    push ax
+    push dx
+
+    call IntegrateY
+    mov byte [on_ground], 0
+    cmp word [hero_vy], 0
+    jl MoveHeroY_up
+
+    ; ---- falling or standing: tile one pixel below the feet ----
+    mov dx, [hero_y]
+    add dx, [hero_h]
+    mov ax, [hero_x]
+    add ax, 3
+    push ax
+    push dx
+    call SolidAt
+    jc MoveHeroY_land
+    add ax, 9                   ; x + 12
+    push ax
+    push dx
+    call SolidAt
+    jnc MoveHeroY_done
+MoveHeroY_land:
+    and dx, 0FFF0h              ; top of that tile
+    sub dx, [hero_h]
+    mov [hero_y], dx
+    mov byte [hero_yf], 0
+    mov word [hero_vy], 0
+    mov byte [on_ground], 1
+    mov byte [stomp_chain], 0   ; landing resets the stomp chain
+    jmp MoveHeroY_done
+
+    ; ---- rising: tile at the head ----
+MoveHeroY_up:
+    mov dx, [hero_y]
+    mov ax, [hero_x]
+    add ax, 3
+    push ax
+    push dx
+    call SolidAt
+    jc MoveHeroY_head
+    add ax, 9
+    push ax
+    push dx
+    call SolidAt
+    jnc MoveHeroY_done
+MoveHeroY_head:
+    mov ax, dx                  ; put Mario just below the tile
+    and ax, 0FFF0h
+    add ax, 16
+    mov [hero_y], ax
+    mov byte [hero_yf], 0
+    mov word [hero_vy], 0       ; he starts falling
+    mov ax, [hero_x]
+    add ax, 8                   ; horizontal centre of the head
+    push ax
+    push dx
+    call BlockHit
+MoveHeroY_done:
+    pop dx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : RectOverlap
+; Purpose  : Rectangle overlap test (entity collision)
+; Inputs   : stack: ax, ay, aw, ah, bx, by, bw, bh
+; Outputs  : CF = 1 if the rectangles overlap
+; Registers changed: flags
+; ---------------------------------------------------------------
+RectOverlap:
+    push bp
+    mov bp, sp
+    push ax
+    mov ax, [bp+18]             ; a.left + a.w > b.left ?
+    add ax, [bp+14]
+    cmp ax, [bp+10]
+    jle RectOverlap_no
+    mov ax, [bp+10]             ; b.left + b.w > a.left ?
+    add ax, [bp+6]
+    cmp ax, [bp+18]
+    jle RectOverlap_no
+    mov ax, [bp+16]             ; a.top + a.h > b.top ?
+    add ax, [bp+12]
+    cmp ax, [bp+8]
+    jle RectOverlap_no
+    mov ax, [bp+8]              ; b.top + b.h > a.top ?
+    add ax, [bp+4]
+    cmp ax, [bp+16]
+    jle RectOverlap_no
+    stc
+    jmp RectOverlap_out
+RectOverlap_no:
+    clc
+RectOverlap_out:
+    pop ax
+    pop bp
+    ret 16
+
+; ---------------------------------------------------------------
+; Name     : ScanHeroTiles
+; Purpose  : Every tile Mario overlaps: coin -> collected (+200,
+;            coins + 1, tile becomes sky); flag pole -> flag_hit and
+;            the map row of Mario's feet
+; Inputs   : none (hero data)
+; Outputs  : working_map, [flag_hit], [flag_row]
+; Registers changed: none
+; ---------------------------------------------------------------
+ScanHeroTiles:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov ax, [hero_y]            ; row of the feet
+    add ax, [hero_h]
+    dec ax
+    js ScanHeroTiles_exit
+    shr ax, 4
+    cmp ax, MAP_HEIGHT - 1
+    jbe ScanHeroTiles_r1
+    mov ax, MAP_HEIGHT - 1
+ScanHeroTiles_r1:
+    mov [st_row1], ax
+
+    mov ax, [hero_y]            ; row of the head
+    cmp ax, 0
+    jge ScanHeroTiles_r0
+    xor ax, ax
+ScanHeroTiles_r0:
+    shr ax, 4
+    mov [st_row], ax
+    cmp ax, [st_row1]
+    ja ScanHeroTiles_exit
+
+    mov ax, [hero_x]
+    add ax, 2
+    shr ax, 4
+    mov [st_col0], ax
+    mov ax, [hero_x]
+    add ax, 13
+    shr ax, 4
+    mov [st_col1], ax
+
+ScanHeroTiles_rowloop:
+    mov ax, [st_row]
+    mov bx, MAP_WIDTH
+    mul bx
+    add ax, [st_col0]
+    mov si, ax
+    add si, working_map
+    mov cx, [st_col1]
+    sub cx, [st_col0]
+    inc cx
+ScanHeroTiles_colloop:
+    mov al, [si]
+    cmp al, TILE_COIN
+    jne ScanHeroTiles_notcoin
+    mov byte [si], TILE_SKY
+    call AddCoin
+    push word SCORE_COIN
+    call AddScore
+    jmp ScanHeroTiles_nextcol
+ScanHeroTiles_notcoin:
+    cmp al, TILE_FLAG
+    jne ScanHeroTiles_nextcol
+    cmp byte [flag_hit], 0
+    jne ScanHeroTiles_nextcol
+    mov byte [flag_hit], 1
+    mov ax, [st_row1]
+    mov [flag_row], ax
+ScanHeroTiles_nextcol:
+    inc si
+    loop ScanHeroTiles_colloop
+    inc word [st_row]
+    mov ax, [st_row]
+    cmp ax, [st_row1]
+    jbe ScanHeroTiles_rowloop
+ScanHeroTiles_exit:
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : ResolveCollisions
+; Purpose  : Step 5 of the frame: Mario against enemies (stomp,
+;            kick, hurt) and against mushrooms (collect)
+; Inputs   : none
+; Outputs  : enemies, mushrooms, hero, score
+; Registers changed: none
+; ---------------------------------------------------------------
+ResolveCollisions:
+    push ax
+    push bx
+    push cx
+
+    mov byte [res_falling], 0   ; was Mario moving down this frame?
+    cmp word [hero_vy], 0
+    jle ResolveCollisions_enemies
+    mov byte [res_falling], 1
+
+ResolveCollisions_enemies:
+    mov bx, enemies
+    mov cx, MAX_ENEMIES
+ResolveCollisions_l:
+    mov al, [bx + E_STATE]
+    cmp al, ES_WALK
+    je ResolveCollisions_t
+    cmp al, ES_SHELL
+    je ResolveCollisions_t
+    cmp al, ES_SLIDE
+    jne ResolveCollisions_n
+ResolveCollisions_t:
+    cmp byte [bx + E_GRACE], 0  ; shell ignores Mario for 8 frames
+    jne ResolveCollisions_n
+    mov ax, [hero_x]
+    add ax, 2
+    push ax
+    push word [hero_y]
+    push word 12
+    push word [hero_h]
+    mov ax, [bx + E_X]
+    add ax, 2
+    push ax
+    mov ax, [bx + E_Y]
+    add ax, 2
+    push ax
+    push word 12
+    push word 14
+    call RectOverlap
+    jnc ResolveCollisions_n
+    push bx
+    call HeroTouchesEnemy
+ResolveCollisions_n:
+    add bx, E_SIZE
+    loop ResolveCollisions_l
+
+    mov bx, mushrooms
+    mov cx, MAX_MUSH
+ResolveCollisions_m:
+    cmp byte [bx + E_STATE], ES_NONE
+    je ResolveCollisions_mn
+    mov ax, [hero_x]
+    add ax, 2
+    push ax
+    push word [hero_y]
+    push word 12
+    push word [hero_h]
+    mov ax, [bx + E_X]
+    add ax, 2
+    push ax
+    mov ax, [bx + E_Y]
+    add ax, 2
+    push ax
+    push word 12
+    push word 14
+    call RectOverlap
+    jnc ResolveCollisions_mn
+    mov byte [bx + E_STATE], ES_NONE
+    push word SCORE_MUSH
+    call AddScore
+    cmp byte [form], FORM_SMALL
+    jne ResolveCollisions_mn                     ; already Super: points only
+    push word FORM_SUPER
+    call SetForm                ; Small -> Super, HP 2
+ResolveCollisions_mn:
+    add bx, E_SIZE
+    loop ResolveCollisions_m
+
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : HeroTouchesEnemy
+; Purpose  : Decides the outcome of Mario touching an enemy
+;            (Section 5.6): stomp = moving down and the feet were
+;            above the upper half of the enemy in the previous frame.
+;            Stationary shell -> kick (+400). Otherwise hurt
+; Inputs   : stack: enemy record address
+; Outputs  : enemy state, hero data, score
+; Registers changed: none
+; ---------------------------------------------------------------
+HeroTouchesEnemy:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push dx
+    mov bx, [bp+4]
+
+    xor dl, dl                  ; DL = 1 -> stomp
+    cmp byte [res_falling], 0
+    je HeroTouchesEnemy_tested
+    mov ax, [bx + E_Y]
+    add ax, 8                   ; upper half of the enemy
+    cmp [hero_prev_feet], ax
+    jg HeroTouchesEnemy_tested
+    mov dl, 1
+HeroTouchesEnemy_tested:
+
+    cmp byte [bx + E_STATE], ES_SHELL
+    jne HeroTouchesEnemy_notstill
+    ; ---- stationary shell: kick, +400, slides away from Mario ----
+    push word SCORE_KICK
+    call AddScore
+    mov byte [bx + E_DIR], 0
+    mov ax, [hero_x]
+    cmp ax, [bx + E_X]
+    jl HeroTouchesEnemy_kdir
+    mov byte [bx + E_DIR], 1
+HeroTouchesEnemy_kdir:
+    mov byte [bx + E_STATE], ES_SLIDE
+    mov word [bx + E_SPEED], SHELL_SPEED
+    mov byte [bx + E_XF], 0
+    mov byte [bx + E_GRACE], KICK_GRACE
+    cmp dl, 0
+    je HeroTouchesEnemy_out
+    call Bounce
+    jmp HeroTouchesEnemy_out
+
+HeroTouchesEnemy_notstill:
+    cmp dl, 0
+    je HeroTouchesEnemy_side
+    ; ---- stomp: chain points, bounce ----
+    call StompScore
+    call Bounce
+    cmp byte [bx + E_STATE], ES_SLIDE
+    je HeroTouchesEnemy_to_shell                ; stomping a sliding shell stops it
+    cmp byte [bx + E_TYPE], ENEMY_GOOMBA
+    jne HeroTouchesEnemy_to_shell               ; Koopa -> shell
+    mov byte [bx + E_STATE], ES_FLAT
+    mov byte [bx + E_TIMER], FLAT_TIME
+    mov word [bx + E_SPEED], 0
+    jmp HeroTouchesEnemy_out
+HeroTouchesEnemy_to_shell:
+    mov byte [bx + E_STATE], ES_SHELL
+    mov word [bx + E_SPEED], 0
+    mov byte [bx + E_GRACE], KICK_GRACE
+    jmp HeroTouchesEnemy_out
+
+HeroTouchesEnemy_side:
+    call Hurt                   ; walking enemy or sliding shell
+HeroTouchesEnemy_out:
+    pop dx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : Hurt
+; Purpose  : Damage (Section 5.7): Super -> Small (HP 1) and 2 s
+;            invulnerable; Small -> dies. Nothing while invulnerable
+; Inputs   : none
+; Outputs  : form, hp, invuln_timer or [death_pending]
+; Registers changed: none
+; ---------------------------------------------------------------
+Hurt:
+    cmp byte [invuln_timer], 0
+    jne Hurt_out
+    cmp byte [death_pending], 0
+    jne Hurt_out
+    cmp byte [form], FORM_SUPER
+    jne Hurt_die
+    push word FORM_SMALL
+    call SetForm
+    mov byte [invuln_timer], INVULN_FRAMES
+    ret
+Hurt_die:
+    mov byte [death_pending], DEATH_ENEMY
+Hurt_out:
+    ret
+
 
 ; =====================================================================
-; TEMPORARY STUBS (Replace when adding Modules 10 and 14)
+; TEMPORARY STUBS & CONSTANTS (Replace as Modules 11-15 are added)
 ; =====================================================================
-MoveHeroY:
-ScanHeroTiles:
+MAX_MUSH        EQU 2
+E_SIZE          EQU 16
+E_TYPE          EQU 0
+E_STATE         EQU 1
+E_DIR           EQU 2
+E_X             EQU 4
+E_XF            EQU 6
+E_Y             EQU 8
+E_SPEED         EQU 10
+E_TIMER         EQU 12
+E_GRACE         EQU 13
+
+ES_NONE         EQU 0
+ES_WALK         EQU 1
+ES_FLAT         EQU 2
+ES_SHELL        EQU 3
+ES_SLIDE        EQU 4
+
+SHELL_SPEED     EQU 0300h
+FLAT_TIME       EQU 15
+KICK_GRACE      EQU 8
+
+SCORE_COIN      EQU 200
+SCORE_MUSH      EQU 1000
+SCORE_KICK      EQU 400
+DEATH_ENEMY     EQU 1
+
+enemies         times (MAX_ENEMIES * E_SIZE) db 0
+mushrooms       times (MAX_MUSH * E_SIZE) db 0
+
+AddCoin:
+StompScore:
 GameMain:
     ret
 
-SideBlocked:
-    clc
+AddScore:
+BlockHit:
     ret 2
