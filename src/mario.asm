@@ -152,6 +152,13 @@ ES_FLAT         EQU 3           ; stomped Goomba
 ES_SHELL        EQU 4           ; stationary shell
 ES_SLIDE        EQU 5           ; sliding shell
 
+; =================================
+; MODULE 12 - CONSTANTS
+; =================================
+MUSH_SPEED      EQU 0100h       ; 1.0  px/frame
+MAX_MUSH        EQU 4
+ENT_MUSHROOM    EQU 2
+
 ; Tile codes
 TILE_SKY         EQU 0
 TILE_GROUND      EQU 1
@@ -3602,18 +3609,229 @@ DrawEnemies2_next:
     pop ax
     ret
 
+; =====================================================================
+; MODULE 12 - BLOCKS, COINS, POWER-UPS
+; =====================================================================
+
+; --- Data ---
+mushrooms       times MAX_MUSH * E_SIZE db 0
+
+; ---------------------------------------------------------------
+; Name     : BlockHit
+; Purpose  : Head hit from below (Section 5.9): brick (Super breaks it,
+;            +50), ? coin (+200, coins + 1), ? mushroom (mushroom
+;            appears). Changes only the WORKING map
+; Inputs   : stack: px, py (pixel under the centre of the head)
+; Outputs  : working_map, score, coins, mushrooms
+; Registers changed: none
+; ---------------------------------------------------------------
+BlockHit:
+    push bp
+    mov bp, sp
+    push ax
+    push dx
+    push si
+
+    mov ax, [bp+4]              ; row = py / 16
+    shr ax, 4
+    mov dx, MAP_WIDTH
+    mul dx                      ; AX = row * 60
+    mov si, [bp+6]              ; column = px / 16
+    shr si, 4
+    add si, ax
+    add si, working_map
+    mov al, [si]
+
+    cmp al, TILE_BRICK
+    je BlockHit_brick
+    cmp al, TILE_Q_COIN
+    je BlockHit_qcoin
+    cmp al, TILE_Q_MUSHROOM
+    je BlockHit_qmush
+    jmp BlockHit_out                    ; empty block etc.: nothing
+
+BlockHit_brick:
+    cmp byte [form], FORM_SUPER
+    jne BlockHit_out                    ; Small Mario: the brick stays
+    mov byte [si], TILE_SKY
+    push word SCORE_BRICK
+    call AddScore
+    jmp BlockHit_out
+
+BlockHit_qcoin:
+    mov byte [si], TILE_EMPTY_BLOCK
+    call AddCoin
+    push word SCORE_COIN
+    call AddScore
+    jmp BlockHit_out
+
+BlockHit_qmush:
+    mov byte [si], TILE_EMPTY_BLOCK
+    mov ax, [bp+6]
+    shr ax, 4
+    push ax                     ; column
+    mov ax, [bp+4]
+    shr ax, 4
+    push ax                     ; row
+    call SpawnMushroom
+BlockHit_out:
+    pop si
+    pop dx
+    pop ax
+    pop bp
+    ret 4
+
+; ---------------------------------------------------------------
+; Name     : ClearMushrooms
+; Purpose  : Removes all mushrooms (REP STOSB)
+; Inputs   : none
+; Outputs  : mushrooms[] = 0
+; Registers changed: none
+; ---------------------------------------------------------------
+ClearMushrooms:
+    push ax
+    push cx
+    push di
+    push es
+    push ds
+    pop es
+    mov di, mushrooms
+    mov cx, MAX_MUSH * E_SIZE
+    xor al, al
+    cld
+    rep stosb
+    pop es
+    pop di
+    pop cx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : SpawnMushroom
+; Purpose  : A mushroom appears on top of the hit block and starts
+;            moving right at 1 px/frame
+; Inputs   : stack: block column, block row
+; Outputs  : mushrooms[]
+; Registers changed: none
+; ---------------------------------------------------------------
+SpawnMushroom:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    mov bx, mushrooms
+    mov cx, MAX_MUSH
+SpawnMushroom_f:
+    cmp byte [bx + E_STATE], ES_NONE
+    je SpawnMushroom_got
+    add bx, E_SIZE
+    loop SpawnMushroom_f
+    jmp SpawnMushroom_out                    ; no free slot
+SpawnMushroom_got:
+    mov byte [bx + E_TYPE], ENT_MUSHROOM
+    mov byte [bx + E_STATE], ES_WALK
+    mov ax, [bp+6]
+    shl ax, 4
+    mov [bx + E_X], ax
+    mov byte [bx + E_XF], 0
+    mov ax, [bp+4]
+    dec ax                      ; one row above the block
+    shl ax, 4
+    mov [bx + E_Y], ax
+    mov word [bx + E_VY], 0
+    mov byte [bx + E_DIR], 0    ; to the right
+    mov word [bx + E_SPEED], MUSH_SPEED
+    mov byte [bx + E_TIMER], 0
+    mov byte [bx + E_GRACE], 0
+SpawnMushroom_out:
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 4
+
+; ---------------------------------------------------------------
+; Name     : UpdateMushrooms
+; Purpose  : Mushrooms move, fall, turn at walls; removed in a pit or
+;            when they leave the screen on the left
+; Inputs   : none
+; Outputs  : mushrooms[]
+; Registers changed: none
+; ---------------------------------------------------------------
+UpdateMushrooms:
+    push ax
+    push bx
+    push cx
+    mov bx, mushrooms
+    mov cx, MAX_MUSH
+UpdateMushrooms_l:
+    cmp byte [bx + E_STATE], ES_NONE
+    je UpdateMushrooms_next
+    push bx
+    push word 0
+    call EntityMove
+    jc UpdateMushrooms_gone
+    mov ax, [bx + E_X]
+    sub ax, [camera_x]
+    cmp ax, -SPRITE_WIDTH
+    jg UpdateMushrooms_next
+UpdateMushrooms_gone:
+    mov byte [bx + E_STATE], ES_NONE
+UpdateMushrooms_next:
+    add bx, E_SIZE
+    loop UpdateMushrooms_l
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : DrawMushrooms
+; Purpose  : Draws the visible mushrooms (-16 < screen_x < 320)
+; Inputs   : none
+; Outputs  : sprites drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawMushrooms:
+    push ax
+    push bx
+    push cx
+    mov bx, mushrooms
+    mov cx, MAX_MUSH
+DrawMushrooms_l:
+    cmp byte [bx + E_STATE], ES_NONE
+    je DrawMushrooms_next
+    mov ax, [bx + E_X]
+    sub ax, [camera_x]
+    cmp ax, -SPRITE_WIDTH
+    jle DrawMushrooms_next
+    cmp ax, SCREEN_WIDTH
+    jge DrawMushrooms_next
+    push ax
+    push word [bx + E_Y]
+    push word sprite_mushroom
+    push word SPRITE_NORMAL
+    call DrawSprite
+DrawMushrooms_next:
+    add bx, E_SIZE
+    loop DrawMushrooms_l
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 
 ; =====================================================================
-; TEMPORARY STUBS & CONSTANTS (Replace as Modules 12-15 are added)
+; TEMPORARY STUBS & CONSTANTS (Replace as Modules 13-15 are added)
 ; =====================================================================
-MAX_MUSH        EQU 2
+SCORE_BRICK     EQU 50
 SCORE_COIN      EQU 200
 SCORE_MUSH      EQU 1000
 SCORE_KICK      EQU 400
 SCORE_SHELL     EQU 500
 DEATH_ENEMY     EQU 1
 
-mushrooms       times (MAX_MUSH * E_SIZE) db 0
 enemy_x         times MAX_ENEMIES dw 0
 enemy_y         times MAX_ENEMIES dw 0
 enemy_type      times MAX_ENEMIES db 0
@@ -3624,5 +3842,4 @@ GameMain:
     ret
 
 AddScore:
-BlockHit:
     ret 2
