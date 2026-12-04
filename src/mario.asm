@@ -1,4 +1,3 @@
-
 org 100h
  
 jmp start
@@ -76,6 +75,39 @@ KEY_RIGHT       EQU 4Dh
 KEY_JUMP        EQU 39h
 KEY_ESCAPE      EQU 01h
 KEY_R           EQU 13h
+SC_LSHIFT       EQU 2Ah
+SC_RSHIFT       EQU 36h
+
+; Timer constants (Module 8)
+PIT_RELOAD      EQU 19886       ; 1193182 / 19886 = 60.0 Hz
+TICKS_PER_SEC   EQU 60
+FRAME_TICKS     EQU 2           ; 60 / 2 = 30 frames per second
+
+; Frame buffer constants
+FRAME_BUFFER_SIZE  EQU 64000
+FRAME_BUFFER_PARAS EQU 4000
+
+; =================================
+; MODULE 9 - CONSTANTS
+; =================================
+FORM_SMALL      EQU 0
+FORM_SUPER      EQU 1
+HP_SMALL        EQU 1
+HP_SUPER        EQU 2
+INVULN_FRAMES   EQU 60          ; 2 seconds at 30 fps
+
+; Physics (Appendix A.5, 8.8 fixed point, pixels per frame, 30 fps)
+ACCEL           EQU 0020h       ;  0.125  walk acceleration
+BRAKE           EQU 0040h       ;  0.25   opposite direction (brakes faster)
+FRICTION        EQU 0010h       ;  0.0625 no direction key
+WALK_MAX        EQU 0180h       ;  1.5    maximum walk speed
+RUN_MAX         EQU 0280h       ;  2.5    maximum run speed (Left Shift)
+GRAVITY         EQU 0040h       ;  0.25   added every frame
+MAX_FALL        EQU 0400h       ;  4.0    maximum fall speed
+JUMP_VEL        EQU 0FA80h      ; -5.5    jump start speed (~3.8 tiles)
+JUMP_CUT        EQU 0FE00h      ; -2.0    jump cut-off (Space released)
+BOUNCE_VEL      EQU 0FD00h      ; -3.0    stomp bounce
+BOUNCE_HIGH     EQU 0FA80h      ; -5.5    stomp bounce with Space held
  
 ; Tile codes
 TILE_SKY         EQU 0
@@ -398,7 +430,7 @@ gettile_test2_show:
     ret
 
 
-; COLOUR TABLES
+; COLOUR & DEMO TABLES
 game_colour_table:
     db COL_SKY, COL_GROUND, COL_BRICK, COL_PIPE
     db COL_HERO, COL_ENEMY, COL_TEXT, COL_HUD
@@ -408,6 +440,26 @@ color_table:
     db COLOR_RED, COLOR_MAGENTA, COLOR_BROWN, COLOR_LIGHTGRAY
     db COLOR_DARKGRAY, COLOR_LIGHTBLUE, COLOR_LIGHTGREEN, COLOR_LIGHTCYAN
     db COLOR_LIGHTRED, COLOR_PINK, COLOR_YELLOW, COLOR_WHITE
+
+tile_colours:
+    db COL_SKY          ; 0  TILE_SKY
+    db COL_GROUND       ; 1  TILE_GROUND
+    db COL_BRICK        ; 2  TILE_BRICK
+    db COL_QBLOCK       ; 3  TILE_Q_COIN
+    db COL_QBLOCK       ; 4  TILE_Q_MUSHROOM
+    db COL_EMPTY        ; 5  TILE_EMPTY_BLOCK
+    db COL_PIPE         ; 6  TILE_PIPE_TL
+    db COL_PIPE         ; 7  TILE_PIPE_TR
+    db COL_PIPE         ; 8  TILE_PIPE_BL
+    db COL_PIPE         ; 9  TILE_PIPE_BR
+    db COL_STAIR        ; 10 TILE_STAIR
+    db COL_COIN         ; 11 TILE_COIN
+    db COL_FLAG         ; 12 TILE_FLAG
+
+frame_buffer_segment dw 0
+camera_x        dw 0
+demo_x          dw 0
+last_tick       dw 0
 
 
 ; =================================
@@ -552,14 +604,6 @@ fill_done:
 ; =================================
  
 original_map:
-    ; Level layout (Section 5.15), tile codes of Appendix A.2:
-    ;   pits: cols 22-24 (3 wide) and 48-49 (2 wide)
-    ;   pipes: cols 30-31 (2 high), cols 46-47 (3 high)
-    ;   "?" coin: (5,8) (6,16) (6,26)   "?" mushroom: (6,14) early, (6,38)
-    ;   bricks: row 7 cols 8-10, row 6 cols 40-42
-    ;   11 coins (some above both pits and high on the blocks)
-    ;   4 stair steps cols 50-53, flag pole col 57 rows 2-8 + base block
-
     ; Row 0 - reserved for HUD
     times MAP_WIDTH db TILE_SKY
 
@@ -951,20 +995,6 @@ gettile_done:
     pop bx
     pop bp
     ret 4
-; ---- sprite flags / sizes ----
-SPRITE_NORMAL       EQU 0
-SPRITE_MIRROR       EQU 1       ; flip left <-> right (facing left)
-SPRITE_BLINK        EQU 2       ; draw only on every second frame
-SPRITE_HALF         EQU 4       ; draw every second pixel (half transparent)
-
-SPRITE_WIDTH        EQU 16
-SPRITE_HEIGHT       EQU 16
-
-SUPER_SPRITE_WIDTH  EQU 16
-SUPER_SPRITE_HEIGHT EQU 32
-
-SPRITE_TRANSPARENT  EQU 0
-SPRITE_SUPER        EQU 8       ; sprite is 16 x 32 instead of 16 x 16
 
 ; ---- variable ----
 clock_ticks     dw 0            ; counts frames (used for blinking and animation)
@@ -1232,13 +1262,6 @@ sprite_super_jump:
     db 0,6,6,0,0,0,0,0,0,0,6,6,0,0,0,0
     db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
     db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-
-; Parameters (push in this order): x, y, sprite address, flags
-;   [bp+10] = x   [bp+8] = y   [bp+6] = sprite address   [bp+4] = flags
-; flags: SPRITE_MIRROR (1), SPRITE_BLINK (2), SPRITE_HALF (4), SPRITE_SUPER (8)
-; Colour 0 is transparent. Every pixel is clipped against all four screen
-; edges (x and y are signed), so nothing is ever written outside ES.
-; Needs: PutPixel (Module 2), clock_ticks, SCREEN_WIDTH / SCREEN_HEIGHT.
 
 ; ---------------------------------------------------------------
 ; Name     : DrawSprite
@@ -1713,10 +1736,6 @@ AllocateFrameBuffer:
     push bx
     push es
  
-    ; A .COM program owns the whole 64 KB segment (code + data + STACK at the
-    ; top). Shrink the block to exactly that: 1000h paragraphs = 64 KB.
-    ; (If we shrank it to the program size only, the stack would end up
-    ;  inside the memory we give to the frame buffer!)
     mov ax, cs
     mov es, ax
     mov bx, 1000h
@@ -1820,88 +1839,50 @@ ShowFrame:
     pop ax
     ret
 
-; Name     : CameraDemo
-; Purpose  : Module 6 test: scrolling level, Left/Right move Mario, R = new life, Esc = leave
-; Inputs   : ES = frame buffer
-; Outputs  : runs until Esc
-; Registers changed: none (all saved)
-; ---------------------------------------------------------------
-CameraDemo:
+
+; =================================
+; DEMO HELPERS (WaitTick, WaitKey, ReadKey)
+; =================================
+WaitTick:
     push ax
-    call NewGame                ; hero at start, camera_x = 0
- 
-camera_loop:
-    mov byte [hero_moving], 0
-    call ReadKey                ; AL = scan code (0 = no key)
- 
-    cmp al, KEY_ESCAPE
-    jne camera_check_right
+    push cx
+    push dx
+wait_tick_loop:
+    mov ah, 00h
+    int 1Ah
+    cmp dx, [last_tick]
+    je wait_tick_loop
+    mov [last_tick], dx
+    pop dx
+    pop cx
     pop ax
-    ret                         ; ESC -> leave the demo
- 
-camera_check_right:
-    cmp al, KEY_RIGHT
-    jne camera_check_left
-    mov byte [hero_direction], 0        ; facing right
-    mov byte [hero_moving], 1
-    add word [hero_x], MOVE_SPEED
-    cmp word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
-    jbe camera_keys_done
-    mov word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH   ; right end of the level
-    jmp camera_keys_done
- 
-camera_check_left:
-    cmp al, KEY_LEFT
-    jne camera_check_r
-    mov byte [hero_direction], 1        ; facing left
-    mov byte [hero_moving], 1
-    sub word [hero_x], MOVE_SPEED
-    jnc camera_keys_done                ; no borrow -> still >= 0
-    mov word [hero_x], 0                ; went below 0 -> clamp
-    jmp camera_keys_done
- 
-camera_check_r:
-    cmp al, KEY_R
-    jne camera_keys_done
-    call NewLife                ; Mario back to start AND camera_x = 0
- 
-camera_keys_done:
-    call UpdateCamera           ; follow / clamp / stop Mario at left edge
- 
-    ; --- draw the frame (all into the frame buffer) ---
-    mov ax, COL_SKY
-    push ax
-    call ClearScreen
- 
-    push word [camera_x]
-    call DrawMapScrolled        ; tiles from camera_x / 16, shifted by camera_x mod 16
- 
-    call DrawEnemies            ; only those with -16 < screen_x < 320
-    call DrawHero               ; screen_x = hero_x - camera_x
- 
-    call WaitTick
-    call ShowFrame
-    inc word [clock_ticks]
-    jmp camera_loop
+    ret
+
+WaitKey:
+    mov ah, 08h
+    int 21h
+    ret
+
+ReadKey:
+    push bx
+    xor bx, bx
+read_key_loop:
+    mov ah, 01h
+    int 16h
+    jz read_key_done
+    mov ah, 00h
+    int 16h
+    mov bl, ah
+    jmp read_key_loop
+read_key_done:
+    mov al, bl
+    pop bx
+    ret
 
 
 ; =================================
 ; DRAW MAP SCROLLED  (Module 6)
 ; =================================
-; Parameter: camera_x (in pixels)
-; first column = camera_x / 16
-; pixel offset = camera_x mod 16  -> every tile is shifted LEFT by that much
-; With an offset > 0 we need 21 columns (the first and last are partly visible),
-; with offset 0 exactly 20 columns.
-; [bp+4] = camera_x, [bp-14] = number of columns to draw
- 
-; ---------------------------------------------------------------
-; Name     : DrawMapScrolled
-; Purpose  : Draws the visible map from camera_x / 16 shifted by camera_x mod 16
-; Inputs   : stack: camera_x
-; Outputs  : map drawn
-; Registers changed: none
-; ---------------------------------------------------------------
 DrawMapScrolled:
     push bp
     mov bp, sp
@@ -1972,21 +1953,6 @@ scroll_col_loop:
 ; =================================
 ; CAMERA (Module 6)
 ; =================================
-; screen_x = world_x - camera_x
-;
-; UpdateCamera (call once per frame, after Mario has moved):
-;   1. if hero_x - camera_x > 160  ->  camera_x = hero_x - 160
-;      (the camera only ever moves RIGHT, never left)
-;   2. clamp camera_x to 0 ... CAMERA_MAX (level width - 320)
-;   3. Mario cannot walk out of the left edge: hero_x >= camera_x
- 
-; ---------------------------------------------------------------
-; Name     : UpdateCamera
-; Purpose  : Camera rule of Section 5.3: follow past 160, clamp 0..640, never move left, stop Mario at left edge
-; Inputs   : none (hero_x and camera_x are game state)
-; Outputs  : [camera_x], [hero_x], [hero_vx] updated
-; Registers changed: flags
-; ---------------------------------------------------------------
 UpdateCamera:
     push ax
  
@@ -2016,26 +1982,11 @@ camera_hero_ok:
     ret
  
  
-; ---------------------------------------------------------------
-; Name     : ResetCamera
-; Purpose  : Sets camera_x back to 0
-; Inputs   : none
-; Outputs  : [camera_x] = 0
-; Registers changed: none
-; ---------------------------------------------------------------
 ResetCamera:
     mov word [camera_x], 0
     ret
  
  
-; New life: Mario back to the start AND camera back to 0
-; ---------------------------------------------------------------
-; Name     : NewLife
-; Purpose  : Camera-demo reset: Mario back to the start, camera to 0
-; Inputs   : none
-; Outputs  : hero variables, [camera_x]
-; Registers changed: none
-; ---------------------------------------------------------------
 NewLife:
     mov word [hero_x], HERO_START_X
     mov word [hero_y], HERO_START_Y
@@ -2043,14 +1994,11 @@ NewLife:
     mov byte [hero_moving], 0
     call ResetCamera
     ret
-; ---------------------------------------------------------------
-; Name     : InstallKbd
-; Purpose  : Clears the key tables, saves the old INT 09h vector
-;            (INT 21h AH = 35h) and installs KbdISR (AH = 25h)
-; Inputs   : none
-; Outputs  : [old_keyboard_*], [keyboard_installed] = 1
-; Registers changed: none
-; ---------------------------------------------------------------
+
+
+; =================================
+; MODULE 7 - KEYBOARD INTERRUPT (INT 09h)
+; =================================
 InstallKbd:
     push ax
     push bx
@@ -2088,15 +2036,6 @@ InstallKbd_done:
     ret
 
 
-; ---------------------------------------------------------------
-; Name     : KbdISR
-; Purpose  : INT 09h handler. Reads port 60h, ignores the E0h prefix,
-;            bit 7 = release, updates key_table / key_edge,
-;            acknowledges the keyboard, sends EOI, IRET
-; Inputs   : port 60h
-; Outputs  : key_table, key_edge
-; Registers changed: none (all saved)
-; ---------------------------------------------------------------
 KbdISR:
     push ax
     push bx
@@ -2152,14 +2091,6 @@ KbdISR_ack:
     iret
 
 
-; ---------------------------------------------------------------
-; Name     : ConsumeEdge
-; Purpose  : Was this key just pressed? Clears the flag (one event
-;            per key press, auto-repeat ignored)
-; Inputs   : stack: scan code
-; Outputs  : CF = 1 if the key was newly pressed
-; Registers changed: flags
-; ---------------------------------------------------------------
 ConsumeEdge:
     push bp
     mov bp, sp
@@ -2180,14 +2111,6 @@ ConsumeEdge_no:
     ret 2
 
 
-; ---------------------------------------------------------------
-; Name     : UninstallKbd
-; Purpose  : Restores the original INT 09h vector (AH = 25h). Safe to
-;            call twice
-; Inputs   : none
-; Outputs  : [keyboard_installed] = 0
-; Registers changed: none
-; ---------------------------------------------------------------
 UninstallKbd:
     cmp byte [keyboard_installed], 0
     je UninstallKbd_done
@@ -2205,18 +2128,19 @@ UninstallKbd:
     pop ax
 UninstallKbd_done:
     ret
-; --- keyboard data (key_table and key_edge together: one REP STOSW clears both) ---
-key_table       times 128 db 0
-key_edge        times 128 db 0
 
-; ---------------------------------------------------------------
-; Name     : InstallTimer
-; Purpose  : Saves the old INT 08h vector, installs TimerISR and sets
-;            the PIT to 60 Hz
-; Inputs   : none
-; Outputs  : [old_timer_*], [timer_installed] = 1
-; Registers changed: none
-; ---------------------------------------------------------------
+; --- keyboard data ---
+key_table            times 128 db 0
+key_edge             times 128 db 0
+kb_ext               db 0
+old_keyboard_offset  dw 0
+old_keyboard_segment dw 0
+keyboard_installed   db 0
+
+
+; =================================
+; MODULE 8 - TIMER AND GAME CLOCK (INT 08h)
+; =================================
 InstallTimer:
     push ax
     push bx
@@ -2253,13 +2177,6 @@ InstallTimer_done:
     ret
 
 
-; ---------------------------------------------------------------
-; Name     : UninstallTimer
-; Purpose  : Puts the PIT back to 18.2 Hz and restores INT 08h
-; Inputs   : none
-; Outputs  : [timer_installed] = 0
-; Registers changed: none
-; ---------------------------------------------------------------
 UninstallTimer:
     cmp byte [timer_installed], 0
     je UninstallTimer_done
@@ -2288,15 +2205,6 @@ UninstallTimer_done:
     ret
 
 
-; ---------------------------------------------------------------
-; Name     : TimerISR
-; Purpose  : INT 08h handler (60 Hz): counts ticks and real seconds,
-;            chains to the original BIOS handler at its own 18.2 Hz
-;            rate (every 65536 PIT counts) so the DOS clock stays right
-; Inputs   : none
-; Outputs  : [tick_count], [real_seconds]
-; Registers changed: none (all saved)
-; ---------------------------------------------------------------
 TimerISR:
     push ax
     push ds
@@ -2323,14 +2231,6 @@ TimerISR_chain:
     jmp far [cs:old_timer_offset]   ; BIOS handler sends EOI and IRET
 
 
-; ---------------------------------------------------------------
-; Name     : WaitFrame
-; Purpose  : Waits until FRAME_TICKS timer ticks have passed since the
-;            last frame (same speed on every PC, no delay loop)
-; Inputs   : none
-; Outputs  : [last_frame_tick]
-; Registers changed: none
-; ---------------------------------------------------------------
 WaitFrame:
     push ax
 WaitFrame_w:
@@ -2344,14 +2244,6 @@ WaitFrame_w:
     ret
 
 
-; ---------------------------------------------------------------
-; Name     : ShutdownHardware
-; Purpose  : Restores the timer (rate + vector) and the keyboard
-;            vector. Called on every exit path
-; Inputs   : none
-; Outputs  : original hardware state
-; Registers changed: none
-; ---------------------------------------------------------------
 ShutdownHardware:
     call UninstallTimer
     call UninstallKbd
@@ -2368,3 +2260,356 @@ sec_ticks         dw 0
 bios_acc          dw 0
 real_seconds      dw 0
 last_sec          dw 0
+
+
+; =====================================================================
+; MODULE 9 - PLAYER MOVEMENT AND PHYSICS
+; =====================================================================
+
+; --- Hero Data Block ---
+hero_x          dw HERO_START_X
+hero_xf         db 0            ; fraction of x (8.8)
+hero_y          dw HERO_START_Y
+hero_yf         db 0
+hero_vx         dw 0            ; 8.8 signed, pixels per frame
+hero_vy         dw 0
+hero_h          dw 16           ; 16 (Small) or 32 (Super)
+hero_direction  db 0            ; 0 = right, 1 = left (= SPRITE_MIRROR)
+hero_moving     db 0
+hero_hidden     db 0            ; 1 = went through the castle door
+hero_lives      db MAX_LIVES
+on_ground       db 0
+form            db FORM_SMALL
+hp              db HP_SMALL
+invuln_timer    db 0
+stomp_chain     db 0
+jump_latched    db 0
+hero_prev_feet  dw 0
+death_pending   db 0
+death_kind      db 0
+dying_timer     dw 0
+dying_freeze    dw 0
+
+small_sprites   dw sprite_mario_stand, sprite_mario_run, sprite_mario_jump
+super_sprites   dw sprite_super_stand, sprite_super_run, sprite_super_jump
+
+; ---------------------------------------------------------------
+; Name     : UpdateHero
+; Purpose  : Reads the key table, then walk / run / brake / friction,
+;            jump (ground only), variable jump height, gravity; moves
+;            one axis at a time with tile collision, collects coins
+; Inputs   : none (key_table, hero data)
+; Outputs  : hero data updated
+; Registers changed: none
+; ---------------------------------------------------------------
+UpdateHero:
+    push ax
+    push bx
+
+    mov ax, [hero_y]            ; feet before moving (stomp test)
+    add ax, [hero_h]
+    mov [hero_prev_feet], ax
+
+    mov bx, WALK_MAX            ; BX = speed limit
+    cmp byte [key_table + SC_LSHIFT], 0
+    jne UpdateHero_run
+    cmp byte [key_table + SC_RSHIFT], 0
+    je UpdateHero_maxset
+UpdateHero_run:
+    mov bx, RUN_MAX
+UpdateHero_maxset:
+
+    mov byte [hero_moving], 0
+    mov al, [key_table + KEY_RIGHT]
+    mov ah, [key_table + KEY_LEFT]
+    cmp al, ah
+    je UpdateHero_friction                ; none or both -> friction
+    cmp al, 0
+    je UpdateHero_goleft
+
+    ; ---- right ----
+    mov byte [hero_direction], 0
+    mov byte [hero_moving], 1
+    mov ax, [hero_vx]
+    cmp ax, 0
+    jl UpdateHero_r_brake
+    add ax, ACCEL
+    cmp ax, bx
+    jle UpdateHero_setvx
+    mov ax, [hero_vx]           ; above the limit (Shift released):
+    sub ax, FRICTION            ; slow down to the limit
+    cmp ax, bx
+    jge UpdateHero_setvx
+    mov ax, bx
+    jmp UpdateHero_setvx
+UpdateHero_r_brake:
+    add ax, BRAKE               ; opposite direction brakes faster
+    jmp UpdateHero_setvx
+
+    ; ---- left ----
+UpdateHero_goleft:
+    mov byte [hero_direction], 1
+    mov byte [hero_moving], 1
+    neg bx                      ; BX = -limit
+    mov ax, [hero_vx]
+    cmp ax, 0
+    jg UpdateHero_l_brake
+    sub ax, ACCEL
+    cmp ax, bx
+    jge UpdateHero_setvx
+    mov ax, [hero_vx]
+    add ax, FRICTION
+    cmp ax, bx
+    jle UpdateHero_setvx
+    mov ax, bx
+    jmp UpdateHero_setvx
+UpdateHero_l_brake:
+    sub ax, BRAKE
+    jmp UpdateHero_setvx
+
+    ; ---- no direction: friction ----
+UpdateHero_friction:
+    mov ax, [hero_vx]
+    cmp ax, 0
+    jg UpdateHero_fpos
+    jl UpdateHero_fneg
+    jmp UpdateHero_setvx
+UpdateHero_fpos:
+    sub ax, FRICTION
+    jge UpdateHero_setvx
+    xor ax, ax
+    jmp UpdateHero_setvx
+UpdateHero_fneg:
+    add ax, FRICTION
+    jle UpdateHero_setvx
+    xor ax, ax
+UpdateHero_setvx:
+    mov [hero_vx], ax
+
+    ; ---- jump ----
+    cmp byte [key_table + KEY_JUMP], 0
+    jne UpdateHero_jheld
+    mov byte [jump_latched], 0  ; Space released
+    cmp word [hero_vy], JUMP_CUT
+    jge UpdateHero_grav
+    mov word [hero_vy], JUMP_CUT    ; variable jump height
+    jmp UpdateHero_grav
+UpdateHero_jheld:
+    cmp byte [on_ground], 0     ; only from the ground (no double jump)
+    je UpdateHero_grav
+    cmp byte [jump_latched], 0  ; Space must be released between jumps
+    jne UpdateHero_grav
+    mov word [hero_vy], JUMP_VEL
+    mov byte [on_ground], 0
+    mov byte [jump_latched], 1
+
+    ; ---- gravity ----
+UpdateHero_grav:
+    mov ax, [hero_vy]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL
+    jle UpdateHero_gok
+    mov ax, MAX_FALL
+UpdateHero_gok:
+    mov [hero_vy], ax
+
+    call MoveHeroX              ; first horizontally ...
+    call MoveHeroY              ; ... then vertically
+    call ScanHeroTiles          ; coins and flag pole
+
+    pop bx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : MoveHeroX
+; Purpose  : x += vx (8.8), level ends, wall collision
+; Inputs   : none (hero data)
+; Outputs  : [hero_x], [hero_xf], [hero_vx]
+; Registers changed: none
+; ---------------------------------------------------------------
+MoveHeroX:
+    push ax
+
+    mov ax, [hero_vx]
+    add [hero_xf], al           ; fraction, carry goes on
+    mov al, ah
+    cbw                         ; whole part (signed)
+    adc ax, 0
+    add [hero_x], ax
+
+    cmp word [hero_x], 0        ; left end of the level
+    jge MoveHeroX_lok
+    mov word [hero_x], 0
+    mov byte [hero_xf], 0
+    mov word [hero_vx], 0
+MoveHeroX_lok:
+    cmp word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
+    jle MoveHeroX_rok
+    mov word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
+    mov byte [hero_xf], 0
+    mov word [hero_vx], 0
+MoveHeroX_rok:
+    cmp word [hero_vx], 0
+    jg MoveHeroX_right
+    jl MoveHeroX_left
+    jmp MoveHeroX_done
+
+MoveHeroX_right:                         ; right side of the hit box = x + 13
+    mov ax, [hero_x]
+    add ax, 13
+    push ax
+    call SideBlocked
+    jnc MoveHeroX_done
+    and ax, 0FFF0h              ; left x of the wall tile
+    sub ax, 14
+    mov [hero_x], ax
+    mov byte [hero_xf], 0
+    mov word [hero_vx], 0
+    jmp MoveHeroX_done
+
+MoveHeroX_left:                          ; left side of the hit box = x + 2
+    mov ax, [hero_x]
+    add ax, 2
+    push ax
+    call SideBlocked
+    jnc MoveHeroX_done
+    and ax, 0FFF0h
+    add ax, 14                  ; (tile left + 16) - 2
+    mov [hero_x], ax
+    mov byte [hero_xf], 0
+    mov word [hero_vx], 0
+MoveHeroX_done:
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : IntegrateY
+; Purpose  : y += vy (8.8), no collision
+; Inputs   : none (hero data)
+; Outputs  : [hero_y], [hero_yf]
+; Registers changed: none
+; ---------------------------------------------------------------
+IntegrateY:
+    push ax
+    mov ax, [hero_vy]
+    add [hero_yf], al
+    mov al, ah
+    cbw
+    adc ax, 0
+    add [hero_y], ax
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : Bounce
+; Purpose  : Mario bounces up after a stomp (higher with Space held)
+; Inputs   : none
+; Outputs  : [hero_vy], [on_ground]
+; Registers changed: none
+; ---------------------------------------------------------------
+Bounce:
+    mov word [hero_vy], BOUNCE_VEL
+    cmp byte [key_table + KEY_JUMP], 0
+    je Bounce_b
+    mov word [hero_vy], BOUNCE_HIGH
+Bounce_b:
+    mov byte [on_ground], 0
+    ret
+
+; ---------------------------------------------------------------
+; Name     : SetForm
+; Purpose  : Small / Super with the feet kept in place
+;            (y_top = y_feet - height); HP = 1 or 2
+; Inputs   : stack: new form
+; Outputs  : [form], [hp], [hero_h], [hero_y]
+; Registers changed: none
+; ---------------------------------------------------------------
+SetForm:
+    push bp
+    mov bp, sp
+    push ax
+    mov ax, [bp+4]
+    mov [form], al
+    mov ax, [hero_y]
+    add ax, [hero_h]            ; AX = feet
+    mov word [hero_h], 16
+    mov byte [hp], HP_SMALL
+    cmp byte [form], FORM_SUPER
+    jne SetForm_set
+    mov word [hero_h], 32
+    mov byte [hp], HP_SUPER
+SetForm_set:
+    sub ax, [hero_h]
+    mov [hero_y], ax
+    pop ax
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : DrawHero2
+; Purpose  : Draws Mario: Small / Super, stand / run / jump pose,
+;            mirrored when facing left, blinking while invulnerable
+; Inputs   : none (hero data, camera_x)
+; Outputs  : sprite drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawHero2:
+    push ax
+    push bx
+    push dx
+    cmp byte [hero_hidden], 0
+    jne DrawHero2_out
+
+    mov ax, [hero_x]
+    sub ax, [camera_x]
+    push ax                     ; x
+    push word [hero_y]          ; y
+
+    xor dx, dx
+    mov dl, [hero_direction]    ; flags: 1 = mirror
+    cmp byte [invuln_timer], 0
+    je DrawHero2_noblink
+    or dx, SPRITE_BLINK         ; drawn only on alternate frames
+DrawHero2_noblink:
+    xor bx, bx                  ; 0 = stand, 2 = run, 4 = jump
+    cmp byte [on_ground], 0
+    jne DrawHero2_ground
+    mov bx, 4
+    jmp DrawHero2_pick
+DrawHero2_ground:
+    cmp byte [hero_moving], 0
+    je DrawHero2_pick
+    test word [clock_ticks], 2  ; walking animation
+    jz DrawHero2_pick
+    mov bx, 2
+DrawHero2_pick:
+    cmp byte [form], FORM_SUPER
+    jne DrawHero2_small
+    mov ax, [super_sprites + bx]
+    or dx, SPRITE_SUPER
+    jmp DrawHero2_go
+DrawHero2_small:
+    mov ax, [small_sprites + bx]
+DrawHero2_go:
+    push ax                     ; sprite
+    push dx                     ; flags
+    call DrawSprite
+DrawHero2_out:
+    pop dx
+    pop bx
+    pop ax
+    ret
+
+
+; =====================================================================
+; TEMPORARY STUBS (Replace when adding Modules 10 and 14)
+; =====================================================================
+MoveHeroY:
+ScanHeroTiles:
+GameMain:
+    ret
+
+SideBlocked:
+    clc
+    ret 2
