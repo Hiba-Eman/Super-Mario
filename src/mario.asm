@@ -1606,8 +1606,8 @@ CLIP_COUNT EQU (clip_end - clip_table) / 8
 ; Name     : SpriteGalleryDemo
 ; Purpose  : Module 4 test: every sprite normal, mirrored, Super and
 ;            half-transparent
-; Inputs   : ES = target segment (video memory)
-; Outputs  : drawn on screen, waits for a key
+; Inputs   : ES = target segment (frame buffer)
+; Outputs  : frame shown, waits for a key
 ; Registers changed: none (all saved)
 ; ---------------------------------------------------------------
 SpriteGalleryDemo:
@@ -1635,6 +1635,7 @@ SpriteGalleryDemo:
     push ax                     ; number of sprites in the table
     call DrawSpriteTable
 
+    call ShowFrame
     call WaitKey
     pop ax
     ret
@@ -1643,8 +1644,8 @@ SpriteGalleryDemo:
 ; Name     : ClippingDemo
 ; Purpose  : Module 4 test: sprites partly / fully outside all four
 ;            screen edges (nothing may wrap around)
-; Inputs   : ES = target segment (video memory)
-; Outputs  : drawn on screen, waits for a key
+; Inputs   : ES = target segment (frame buffer)
+; Outputs  : frame shown, waits for a key
 ; Registers changed: none (all saved)
 ; ---------------------------------------------------------------
 ClippingDemo:
@@ -1659,6 +1660,7 @@ ClippingDemo:
     push ax
     call DrawSpriteTable
 
+    call ShowFrame
     call WaitKey
     pop ax
     ret
@@ -2066,6 +2068,150 @@ NewLife:
     mov byte [hero_direction], 0
     mov byte [hero_moving], 0
     call ResetCamera
+    ret
+
+
+; =================================
+; CAMERA DEMO & DEMO DRAW HELPERS (Module 6)
+; =================================
+enemy_count db MAX_ENEMIES
+
+CameraDemo:
+    push ax
+    call NewGame                ; hero at start, camera_x = 0
+ 
+camera_loop:
+    mov byte [hero_moving], 0
+    call ReadKey                ; AL = scan code (0 = no key)
+ 
+    cmp al, KEY_ESCAPE
+    jne camera_check_right
+    pop ax
+    ret                         ; ESC -> leave the demo
+ 
+camera_check_right:
+    cmp al, KEY_RIGHT
+    jne camera_check_left
+    mov byte [hero_direction], 0        ; facing right
+    mov byte [hero_moving], 1
+    add word [hero_x], MOVE_SPEED
+    cmp word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
+    jbe camera_keys_done
+    mov word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH   ; right end of the level
+    jmp camera_keys_done
+ 
+camera_check_left:
+    cmp al, KEY_LEFT
+    jne camera_check_r
+    mov byte [hero_direction], 1        ; facing left
+    mov byte [hero_moving], 1
+    sub word [hero_x], MOVE_SPEED
+    jnc camera_keys_done                ; no borrow -> still >= 0
+    mov word [hero_x], 0                ; went below 0 -> clamp
+    jmp camera_keys_done
+ 
+camera_check_r:
+    cmp al, KEY_R
+    jne camera_keys_done
+    call NewLife                ; Mario back to start AND camera_x = 0
+ 
+camera_keys_done:
+    call UpdateCamera           ; follow / clamp / stop Mario at left edge
+ 
+    ; --- draw the frame (all into the frame buffer) ---
+    mov ax, COL_SKY
+    push ax
+    call ClearScreen
+ 
+    push word [camera_x]
+    call DrawMapScrolled        ; tiles from camera_x / 16, shifted by camera_x mod 16
+ 
+    call DrawEnemies            ; only those with -16 < screen_x < 320
+    call DrawHero               ; screen_x = hero_x - camera_x
+ 
+    call WaitTick
+    call ShowFrame
+    inc word [clock_ticks]
+    jmp camera_loop
+
+DrawHero:
+    push ax
+    push bx
+ 
+    mov ax, [hero_x]
+    sub ax, [camera_x]          ; screen_x = world_x - camera_x
+    push ax                     ; x
+    mov ax, [hero_y]
+    push ax                     ; y
+ 
+    mov bx, sprite_mario_stand
+    cmp byte [hero_moving], 0
+    je hero_sprite_ready
+    test word [clock_ticks], 1  ; moving: alternate run / stand every frame
+    jz hero_sprite_ready
+    mov bx, sprite_mario_run
+hero_sprite_ready:
+    push bx                     ; sprite address
+ 
+    xor ax, ax
+    mov al, [hero_direction]    ; 0 = right, 1 = left (= SPRITE_MIRROR)
+    push ax                     ; flags
+    call DrawSprite
+ 
+    pop bx
+    pop ax
+    ret
+
+DrawEnemies:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+ 
+    ; walking animation: mirror the sprite every 4th frame
+    mov ax, [clock_ticks]
+    mov cl, 2
+    shr ax, cl
+    and ax, 1
+    mov dx, ax                  ; DX = flags (0 or SPRITE_MIRROR)
+ 
+    xor bx, bx                  ; BX = enemy number
+ 
+enemy_draw_loop:
+    cmp bl, [enemy_count]
+    jae enemy_draw_done
+ 
+    mov si, bx
+    shl si, 1                   ; SI = enemy number * 2 (the tables hold words)
+    mov ax, [enemy_x + si]
+    sub ax, [camera_x]          ; AX = screen_x
+    cmp ax, -SPRITE_WIDTH
+    jle enemy_next              ; screen_x <= -16 -> completely left of the screen
+    cmp ax, SCREEN_WIDTH
+    jge enemy_next              ; screen_x >= 320 -> completely right of the screen
+ 
+    push ax                     ; x
+    push word [enemy_y + si]    ; y
+    mov ax, sprite_goomba_walk
+    cmp byte [enemy_type + bx], ENEMY_GOOMBA
+    je enemy_sprite_ready
+    mov ax, sprite_koopa_walk
+enemy_sprite_ready:
+    push ax                     ; sprite address
+    push dx                     ; flags
+    call DrawSprite
+ 
+enemy_next:
+    inc bx
+    jmp enemy_draw_loop
+ 
+enemy_draw_done:
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
     ret
 
 
@@ -5127,3 +5273,7 @@ NewGame:
     mov byte [coins], 0
     call ResetLevel
     ret
+
+program_end:
+    mov ax, 0x4c00
+    int 0x21
