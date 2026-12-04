@@ -77,6 +77,13 @@ KEY_ESCAPE      EQU 01h
 KEY_R           EQU 13h
 SC_LSHIFT       EQU 2Ah
 SC_RSHIFT       EQU 36h
+KEY_UP          EQU 48h
+KEY_DOWN        EQU 50h
+KEY_P           EQU 19h
+SC_ENTER        EQU 1Ch
+SC_F1           EQU 3Bh
+SC_F2           EQU 3Ch
+SC_F3           EQU 3Dh
 
 ; Timer constants (Module 8)
 PIT_RELOAD      EQU 19886       ; 1193182 / 19886 = 60.0 Hz
@@ -159,6 +166,21 @@ MUSH_SPEED      EQU 0100h       ; 1.0  px/frame
 MAX_MUSH        EQU 4
 ENT_MUSHROOM    EQU 2
 
+; =================================
+; MODULE 15 - CONSTANTS
+; =================================
+DEATH_ENEMY     EQU 1           ; death with the hop (enemy / time)
+DEATH_PIT       EQU 2           ; pit death: no hop
+DEATH_FREEZE    EQU 8           ; frames Mario hangs in the air
+DEATH_HOP       EQU 0F900h      ; -7.0: hop of about 48 pixels
+DEATH_GRAVITY   EQU 0080h       ; 0.5: stronger gravity so the whole
+DEATH_MAXFALL   EQU 0600h       ;      animation lasts about 1.5 s
+DEATH_END_Y     EQU 208         ; Mario is below the screen
+DYING_MIN       EQU 45          ; the death animation lasts at least 1.5 s
+LIFELOST_FRAMES EQU 60          ; Life-lost screen: 2 s
+WIN_SLIDE       EQU 3           ; pixels per frame down the pole (~1 s)
+WIN_WALK_FRAMES EQU 30          ; walk to the castle door: 1 s
+
 ; Tile codes
 TILE_SKY         EQU 0
 TILE_GROUND      EQU 1
@@ -177,7 +199,8 @@ TILE_FLAG        EQU 12
 ; Enemy types
 ENEMY_GOOMBA    EQU 0
 ENEMY_KOOPA     EQU 1
- 
+
+
 ; =================================
 ; SPRITE FLAGS
 ; =================================
@@ -3142,6 +3165,9 @@ Hurt_out:
 
 ; --- Data ---
 enemies         times MAX_ENEMIES * E_SIZE db 0
+enemy_x         dw 240, 448, 560, 720, 352, 656
+enemy_y         dw 144, 144, 144, 144, 144, 144
+enemy_type      db ENEMY_GOOMBA, ENEMY_GOOMBA, ENEMY_GOOMBA, ENEMY_GOOMBA, ENEMY_KOOPA, ENEMY_KOOPA
 
 ; ---------------------------------------------------------------
 ; Name     : InitEnemies
@@ -3822,27 +3848,6 @@ DrawMushrooms_next:
     ret
 
 
-; =====================================================================
-; TEMPORARY STUBS & CONSTANTS (Replace as Modules 13-15 are added)
-; =====================================================================
-SCORE_BRICK     EQU 50
-SCORE_COIN      EQU 200
-SCORE_MUSH      EQU 1000
-SCORE_KICK      EQU 400
-SCORE_SHELL     EQU 500
-DEATH_ENEMY     EQU 1
-
-enemy_x         times MAX_ENEMIES dw 0
-enemy_y         times MAX_ENEMIES dw 0
-enemy_type      times MAX_ENEMIES db 0
-
-AddCoin:
-StompScore:
-GameMain:
-    ret
-
-AddScore:
-    ret 2
 ; =====================================================================
 ; MODULE 13 - SCORE, HEALTH, LIVES, HUD & TEXT RENDERING
 ; =====================================================================
@@ -4730,4 +4735,395 @@ PausedState_esc:
     push word STATE_TITLE
     call SetState
 PausedState_ret:
+    ret
+; =====================================================================
+; MODULE 15 - WIN, LOSE, RESTART & CLEAN EXIT
+; =====================================================================
+
+KillHero:
+    push bp
+    mov bp, sp
+    push ax
+    mov ax, [bp+4]
+    mov [death_kind], al
+    mov word [hero_vx], 0
+    mov byte [hero_moving], 0
+    mov byte [on_ground], 0     ; jumping pose
+    mov byte [invuln_timer], 0
+    mov word [dying_timer], 0
+    mov word [dying_freeze], 0
+    cmp al, DEATH_PIT
+    je KillHero_pit                     ; pit: he simply keeps falling
+    mov word [hero_vy], 0
+    mov word [dying_freeze], DEATH_FREEZE
+KillHero_pit:
+    push word STATE_DYING
+    call SetState
+    pop ax
+    pop bp
+    ret 2
+
+DyingState:
+    push ax
+    call RenderPlaying          ; enemies and clock are frozen
+    inc word [dying_timer]
+    cmp word [dying_freeze], 0
+    je DyingState_fall
+    dec word [dying_freeze]
+    jnz DyingState_out
+    mov word [hero_vy], DEATH_HOP
+    jmp DyingState_out
+DyingState_fall:
+    mov ax, [hero_vy]
+    add ax, DEATH_GRAVITY
+    cmp ax, DEATH_MAXFALL
+    jle DyingState_vok
+    mov ax, DEATH_MAXFALL
+DyingState_vok:
+    mov [hero_vy], ax
+    cmp word [hero_y], DEATH_END_Y
+    jge DyingState_below
+    call IntegrateY
+    jmp DyingState_out
+DyingState_below:
+    cmp word [dying_timer], DYING_MIN
+    jb DyingState_out
+    dec byte [hero_lives]
+    jz DyingState_over
+    mov word [state_timer], LIFELOST_FRAMES
+    push word STATE_LIFELOST
+    call SetState
+    jmp DyingState_out
+DyingState_over:
+    push word STATE_GAMEOVER
+    call SetState
+DyingState_out:
+    pop ax
+    ret
+
+LifeLostState:
+    push ax
+    push word COLOR_BLACK
+    call ClearScreen
+    push word 90
+    push word 56
+    push word 140
+    push word 88
+    push word COLOR_BLUE
+    call DrawBox
+    push word str_world_full
+    push word 124
+    push word 68
+    push word COL_TEXT
+    call DrawString
+    push word 132
+    push word 88
+    push word sprite_mario_stand
+    push word SPRITE_NORMAL
+    call DrawSprite
+    push word 'x'
+    push word 156
+    push word 94
+    push word COL_TEXT
+    call DrawChar
+    xor ax, ax
+    mov al, [hero_lives]
+    push ax
+    push word 0
+    push word 2
+    push word 172
+    push word 94
+    push word COLOR_YELLOW
+    call DrawNum
+    push word str_ready
+    push word 120
+    push word 120
+    push word COL_TEXT
+    call DrawString
+
+    dec word [state_timer]
+    jnz LifeLostState_out
+    call ResetLevel             ; score, coins, lives are kept
+    push word STATE_PLAYING
+    call SetState
+LifeLostState_out:
+    pop ax
+    ret
+
+StartWin:
+    push bx
+    mov bx, [flag_row]
+    cmp bx, MAP_HEIGHT - 1
+    jbe StartWin_r
+    mov bx, MAP_HEIGHT - 1
+StartWin_r:
+    shl bx, 1
+    push word [flag_points + bx]
+    call AddScore
+    mov word [hero_x], FLAG_X - 10  ; hands on the pole
+    mov byte [hero_xf], 0
+    mov word [hero_vx], 0
+    mov word [hero_vy], 0
+    mov byte [hero_moving], 0
+    mov byte [on_ground], 0
+    mov byte [invuln_timer], 0
+    mov byte [hero_direction], 0
+    mov byte [win_phase], 0
+    mov byte [hero_hidden], 0
+    push word STATE_WINSEQ
+    call SetState
+    pop bx
+    ret
+
+WinSeqState:
+    push ax
+    push bx
+    push dx
+    call UpdateCamera
+    call RenderPlaying
+    cmp byte [win_phase], 0
+    jne WinSeqState_walk
+
+    add word [hero_y], WIN_SLIDE    ; slide down
+    mov ax, [hero_y]
+    add ax, [hero_h]
+    cmp ax, BASE_Y
+    jl WinSeqState_out
+    mov word [hero_x], FLAG_X + 16  ; step off at the base, on the ground
+    mov ax, GROUND_Y
+    sub ax, [hero_h]
+    mov [hero_y], ax
+    mov byte [on_ground], 1
+    mov byte [win_phase], 1
+    mov word [state_timer], WIN_WALK_FRAMES
+    jmp WinSeqState_out
+
+WinSeqState_walk:
+    mov byte [hero_moving], 1
+    cmp word [hero_x], LEVEL_WIDTH - SPRITE_WIDTH
+    jge WinSeqState_wt
+    inc word [hero_x]
+WinSeqState_wt:
+    dec word [state_timer]
+    jnz WinSeqState_out
+    mov byte [hero_hidden], 1   ; through the castle door
+    mov ax, [time_left]         ; time bonus = time left x 50
+    mov [bonus_time], ax
+    mov bx, SCORE_TIME
+    mul bx
+    mov [bonus_points], ax
+    push ax
+    call AddScore
+    push word STATE_LEVELDONE
+    call SetState
+WinSeqState_out:
+    pop dx
+    pop bx
+    pop ax
+    ret
+
+LevelDoneState:
+    push ax
+    call RenderPlaying
+    push word 60
+    push word 36
+    push word 200
+    push word 124
+    push word COL_HUD
+    call DrawBox
+    push word str_complete
+    push word 104
+    push word 48
+    push word COLOR_YELLOW
+    call DrawString
+
+    push word str_coins
+    push word 80
+    push word 70
+    push word COL_TEXT
+    call DrawString
+    push word 'x'
+    push word 192
+    push word 70
+    push word COLOR_YELLOW
+    call DrawChar
+    xor ax, ax
+    mov al, [coins]
+    push ax
+    push word 0
+    push word 2
+    push word 200
+    push word 70
+    push word COLOR_YELLOW
+    call DrawNum
+
+    push word str_timeleft
+    push word 80
+    push word 84
+    push word COL_TEXT
+    call DrawString
+    push word [bonus_time]
+    push word 0
+    push word 3
+    push word 192
+    push word 84
+    push word COLOR_YELLOW
+    call DrawNum
+
+    push word str_bonus
+    push word 80
+    push word 98
+    push word COL_TEXT
+    call DrawString
+    push word [bonus_points]
+    push word 0
+    push word 5
+    push word 192
+    push word 98
+    push word COLOR_YELLOW
+    call DrawNum
+
+    push word str_final
+    push word 80
+    push word 112
+    push word COL_TEXT
+    call DrawString
+    push word [score_lo]
+    push word [score_hi]
+    push word 6
+    push word 184
+    push word 112
+    push word COLOR_YELLOW
+    call DrawNum
+
+    test word [clock_ticks], 16
+    jz LevelDoneState_noblink
+    push word str_enter
+    push word 116
+    push word 138
+    push word COLOR_LIGHTGREEN
+    call DrawString
+LevelDoneState_noblink:
+    push word SC_ENTER
+    call ConsumeEdge
+    jnc LevelDoneState_out
+    push word STATE_TITLE
+    call SetState
+LevelDoneState_out:
+    pop ax
+    ret
+
+GameOverState:
+    push ax
+    push word COLOR_BLACK
+    call ClearScreen
+    push word 56
+    push word 40
+    push word 208
+    push word 120
+    push word COLOR_RED
+    call DrawBox
+    push word str_gameover
+    push word 124
+    push word 54
+    push word COLOR_YELLOW
+    call DrawString
+    push word str_final
+    push word 88
+    push word 78
+    push word COL_TEXT
+    call DrawString
+    push word [score_lo]
+    push word [score_hi]
+    push word 6
+    push word 184
+    push word 78
+    push word COLOR_YELLOW
+    call DrawNum
+    push word str_go_coins
+    push word 80
+    push word 100
+    push word COLOR_YELLOW
+    call DrawString
+    xor ax, ax
+    mov al, [coins]
+    push ax
+    push word 0
+    push word 2
+    push word 136
+    push word 100
+    push word COLOR_YELLOW
+    call DrawNum
+    push word str_go_time
+    push word 172
+    push word 100
+    push word COLOR_YELLOW
+    call DrawString
+    push word [time_left]
+    push word 0
+    push word 3
+    push word 220
+    push word 100
+    push word COLOR_YELLOW
+    call DrawNum
+    test word [clock_ticks], 16
+    jz GameOverState_noblink
+    push word str_enter
+    push word 116
+    push word 134
+    push word COLOR_LIGHTGREEN
+    call DrawString
+GameOverState_noblink:
+    push word SC_ENTER
+    call ConsumeEdge
+    jnc GameOverState_out
+    push word STATE_TITLE
+    call SetState
+GameOverState_out:
+    pop ax
+    ret
+
+ExitState:
+    mov byte [quit_flag], 1
+    ret
+
+ResetLevel:
+    push ax
+    call ResetMap               ; working_map = original_map (REP MOVSB)
+    call InitEnemies
+    call ClearMushrooms
+    call ResetCamera
+
+    mov word [hero_x], HERO_START_X
+    mov word [hero_y], HERO_START_Y
+    mov byte [hero_xf], 0
+    mov byte [hero_yf], 0
+    mov word [hero_vx], 0
+    mov word [hero_vy], 0
+    mov word [hero_h], 16
+    mov byte [form], FORM_SMALL
+    mov byte [hp], HP_SMALL
+    mov byte [invuln_timer], 0
+    mov byte [stomp_chain], 0
+    mov byte [on_ground], 0
+    mov byte [jump_latched], 1  ; Space still held -> no instant jump
+    mov byte [hero_direction], 0
+    mov byte [hero_moving], 0
+    mov byte [hero_hidden], 0
+    mov byte [flag_hit], 0
+    mov byte [death_pending], 0
+    mov byte [win_phase], 0
+
+    mov word [time_left], TIME_START
+    mov ax, [real_seconds]
+    mov [last_sec], ax
+    pop ax
+    ret
+
+NewGame:
+    mov byte [hero_lives], MAX_LIVES
+    mov word [score_lo], 0
+    mov word [score_hi], 0
+    mov byte [coins], 0
+    call ResetLevel
     ret
