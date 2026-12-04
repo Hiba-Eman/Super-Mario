@@ -4273,3 +4273,461 @@ DrawHUD_h2:
 
     pop ax
     ret
+; =====================================================================
+; MODULE 14 - GAME STATES, SCREENS, MENUS
+; =====================================================================
+
+; --- Constants ---
+STATE_TITLE     EQU 0
+STATE_PLAYING   EQU 1
+STATE_PAUSED    EQU 2
+STATE_DYING     EQU 3
+STATE_LIFELOST  EQU 4
+STATE_WINSEQ    EQU 5
+STATE_LEVELDONE EQU 6
+STATE_GAMEOVER  EQU 7
+STATE_EXIT      EQU 8
+
+; --- Data ---
+game_state      db 0
+state_timer     dw 0
+win_phase       db 0
+quit_flag       db 0
+menu_sel        db 0
+
+state_table:
+    dw TitleState, PlayingState, PausedState, DyingState
+    dw LifeLostState, WinSeqState, LevelDoneState, GameOverState
+    dw ExitState
+
+str_world_full  db 'WORLD 1-1', 0
+str_title       db 'SUPER MARIO ENGINE', 0
+str_start       db 'START GAME', 0
+str_exit        db 'EXIT', 0
+str_team1       db 'TEAM: Kashifa(25F-0623)', 0
+str_team2       db 'Hibba(25F-0604),Hiba(25F-0596)', 0
+str_keys1       db 'ARROWS MOVE  SPACE JUMP', 0
+str_keys2       db 'SHIFT RUN  P PAUSE  ESC', 0
+str_paused      db 'PAUSED', 0
+str_resume      db 'P = RESUME', 0
+str_esc_title   db 'ESC = TITLE', 0
+str_ready       db 'LIVES LEFT', 0
+str_complete    db 'LEVEL COMPLETE', 0
+str_timeleft    db 'TIME LEFT', 0
+str_bonus       db 'TIME BONUS', 0
+str_enter       db 'PRESS ENTER', 0
+str_gameover    db 'GAME OVER', 0
+str_final       db 'FINAL SCORE', 0
+str_go_coins    db 'COINS:', 0
+str_go_time     db 'TIME:', 0
+str_k_keys      db 'KEYS:', 0
+str_k_left      db '<-', 0
+str_k_right     db '->', 0
+str_k_shift     db 'SHIFT', 0
+str_k_space     db 'SPACE', 0
+
+; --- Procedures ---
+RenderPlaying:
+    push word COL_SKY
+    call ClearScreen
+    push word [camera_x]
+    call DrawMapScrolled
+    push word 0                 ; bottom 8 pixels stay black (A.1)
+    push word 192
+    push word SCREEN_WIDTH
+    push word 8
+    push word COLOR_BLACK
+    call FillRect
+    call DrawMushrooms
+    call DrawEnemies2
+    call DrawHero2
+    call DrawHUD
+    ret
+
+SetState:
+    push bp
+    mov bp, sp
+    push ax
+    push cx
+    push di
+    push es
+    mov ax, [bp+4]
+    mov [game_state], al
+    cmp al, STATE_PLAYING
+    jne SetState_keys
+    mov ax, [real_seconds]
+    mov [last_sec], ax
+SetState_keys:
+    push ds
+    pop es
+    mov di, key_edge
+    mov cx, 64
+    xor ax, ax
+    cld
+    rep stosw
+    pop es
+    pop di
+    pop cx
+    pop ax
+    pop bp
+    ret 2
+
+GameMain:
+    push ax
+    push bx
+    push es
+    mov ax, [frame_buffer_segment]
+    mov es, ax                  ; ES = frame buffer
+    call InitFont
+    call InstallKbd             ; Module 7
+    call InstallTimer           ; Module 8
+    mov ax, [tick_count]
+    mov [last_frame_tick], ax
+    mov byte [quit_flag], 0
+    mov byte [menu_sel], 0
+    push word STATE_TITLE
+    call SetState
+
+GameMain_loop:
+    call WaitFrame              ; 1. wait for the timer
+    inc word [clock_ticks]      ; frame counter (blink / animation)
+    mov bl, [game_state]
+    xor bh, bh
+    shl bx, 1
+    call [state_table + bx]     ; jump table
+    cmp byte [quit_flag], 0
+    jne GameMain_exit
+    call ShowFrame              ; 10. frame buffer -> video memory
+    jmp GameMain_loop
+GameMain_exit:
+    call ShutdownHardware       ; INT 08h, INT 09h, timer rate
+    pop es
+    pop bx
+    pop ax
+    ret
+
+TitleState:
+    push ax
+
+    push word KEY_UP
+    call ConsumeEdge
+    jnc TitleState_d
+    mov byte [menu_sel], 0
+TitleState_d:
+    push word KEY_DOWN
+    call ConsumeEdge
+    jnc TitleState_draw
+    mov byte [menu_sel], 1
+
+TitleState_draw:
+    push word COL_SKY
+    call ClearScreen
+    push word 0                 ; ground
+    push word GROUND_Y
+    push word SCREEN_WIDTH
+    push word 40
+    push word COL_GROUND
+    call FillRect
+
+    push word 30
+    push word 10
+    push word 260
+    push word 132
+    push word COL_HUD
+    call DrawBox
+
+    push word str_title
+    push word 88
+    push word 20
+    push word COLOR_YELLOW
+    call DrawString
+
+    ; menu: the highlighted item is yellow with an arrow
+    mov ax, COLOR_DARKGRAY
+    cmp byte [menu_sel], 0
+    jne TitleState_m1
+    mov ax, COLOR_YELLOW
+TitleState_m1:
+    push word str_start
+    push word 120
+    push word 52
+    push ax
+    call DrawString
+    mov ax, COLOR_DARKGRAY
+    cmp byte [menu_sel], 1
+    jne TitleState_m2
+    mov ax, COLOR_YELLOW
+TitleState_m2:
+    push word str_exit
+    push word 120
+    push word 64
+    push ax
+    call DrawString
+    push word '>'
+    push word 104
+    mov ax, 52
+    cmp byte [menu_sel], 0
+    je TitleState_arrow
+    mov ax, 64
+TitleState_arrow:
+    push ax
+    push word COLOR_YELLOW
+    call DrawChar
+
+    push word str_team1
+    push word 40
+    push word 82
+    push word COLOR_LIGHTCYAN
+    call DrawString
+    push word str_team2
+    push word 40
+    push word 92
+    push word COLOR_LIGHTCYAN
+    call DrawString
+    push word str_keys1
+    push word 40
+    push word 110
+    push word COL_TEXT
+    call DrawString
+    push word str_keys2
+    push word 40
+    push word 122
+    push word COL_TEXT
+    call DrawString
+
+    push word 60                ; decoration
+    push word 144
+    push word sprite_mario_stand
+    push word SPRITE_NORMAL
+    call DrawSprite
+    push word 150
+    push word 144
+    push word sprite_mushroom
+    push word SPRITE_NORMAL
+    call DrawSprite
+    push word 240
+    push word 144
+    push word sprite_goomba_walk
+    push word SPRITE_NORMAL
+    call DrawSprite
+
+    call DrawKeyDebug
+
+    push word SC_ENTER
+    call ConsumeEdge
+    jnc TitleState_chk_esc
+    cmp byte [menu_sel], 0
+    jne TitleState_exit
+    call NewGame                ; START GAME
+    push word STATE_PLAYING
+    call SetState
+    jmp TitleState_out
+TitleState_chk_esc:
+    push word KEY_ESCAPE
+    call ConsumeEdge
+    jnc TitleState_out
+TitleState_exit:
+    push word STATE_EXIT
+    call SetState
+TitleState_out:
+    pop ax
+    ret
+
+DrawKeyDebug:
+    push word 56
+    push word 172
+    push word 208
+    push word 20
+    push word COL_HUD
+    call DrawBox
+    push word str_k_keys
+    push word 64
+    push word 178
+    push word COL_TEXT
+    call DrawString
+
+    push word KEY_LEFT
+    push word KEY_LEFT
+    push word str_k_left
+    push word 112
+    call KeyLabel
+    push word KEY_RIGHT
+    push word KEY_RIGHT
+    push word str_k_right
+    push word 136
+    call KeyLabel
+    push word SC_LSHIFT
+    push word SC_RSHIFT
+    push word str_k_shift
+    push word 160
+    call KeyLabel
+    push word KEY_JUMP
+    push word KEY_JUMP
+    push word str_k_space
+    push word 208
+    call KeyLabel
+    ret
+
+KeyLabel:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    mov ax, COLOR_LIGHTGREEN
+    mov bx, [bp+10]
+    and bx, 7Fh
+    cmp byte [key_table + bx], 0
+    jne KeyLabel_draw
+    mov bx, [bp+8]
+    and bx, 7Fh
+    cmp byte [key_table + bx], 0
+    jne KeyLabel_draw
+    mov ax, COLOR_DARKGRAY
+KeyLabel_draw:
+    push word [bp+6]
+    push word [bp+4]
+    push word 178
+    push ax
+    call DrawString
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+PlayingState:
+    push word KEY_P
+    call ConsumeEdge
+    jnc PlayingState_nop
+    push word STATE_PAUSED
+    call SetState
+    call RenderPlaying
+    ret
+PlayingState_nop:
+    push word KEY_ESCAPE
+    call ConsumeEdge
+    jnc PlayingState_play
+    push word STATE_TITLE
+    call SetState
+    call RenderPlaying
+    ret
+
+PlayingState_play:                          ; (1. wait for the tick: GameMain)
+    call DebugKeys              ; F1 / F2 / F3 (listed in the README)
+    call UpdateHero             ; 2-3. key table, Mario, tile collision
+    call UpdateEnemies          ; 4. enemies and shells
+    call UpdateMushrooms        ; 4. mushrooms
+    call ResolveCollisions      ; 5. stomp, damage, kick, collect
+    call UpdateTimers           ; 6. clock and invulnerability
+    call CheckDeathAndFlag      ; 7. death and flag pole
+    cmp byte [game_state], STATE_PLAYING
+    jne PlayingState_render
+    call UpdateCamera           ; 8. camera (Section 5.3)
+PlayingState_render:
+    call RenderPlaying          ; 9. draw (10. copy: GameMain)
+    ret
+
+DebugKeys:
+    push cx
+    push word SC_F1
+    call ConsumeEdge
+    jnc DebugKeys_f2
+    cmp word [time_left], 5
+    jbe DebugKeys_f2
+    mov word [time_left], 5
+DebugKeys_f2:
+    push word SC_F2
+    call ConsumeEdge
+    jnc DebugKeys_f3
+    mov cx, 99
+DebugKeys_coin:
+    call AddCoin                ; same rule as a real coin (100 -> +1 life)
+    loop DebugKeys_coin
+DebugKeys_f3:
+    push word SC_F3
+    call ConsumeEdge
+    jnc DebugKeys_out
+    cmp byte [form], FORM_SMALL
+    jne DebugKeys_out
+    push word FORM_SUPER
+    call SetForm
+DebugKeys_out:
+    pop cx
+    ret
+
+UpdateTimers:
+    push ax
+    mov ax, [real_seconds]
+    cmp ax, [last_sec]
+    je UpdateTimers_inv
+    mov [last_sec], ax
+    cmp word [time_left], 0
+    je UpdateTimers_inv
+    dec word [time_left]
+    jnz UpdateTimers_inv
+    cmp byte [death_pending], 0
+    jne UpdateTimers_inv
+    mov byte [death_pending], DEATH_ENEMY   ; time up: dies with the hop
+UpdateTimers_inv:
+    cmp byte [invuln_timer], 0
+    je UpdateTimers_out
+    dec byte [invuln_timer]
+UpdateTimers_out:
+    pop ax
+    ret
+
+CheckDeathAndFlag:
+    cmp word [hero_y], PIT_Y
+    jl CheckDeathAndFlag_nopit
+    mov byte [death_pending], DEATH_PIT     ; pits kill at any health
+CheckDeathAndFlag_nopit:
+    cmp byte [death_pending], 0
+    je CheckDeathAndFlag_flag
+    push word [death_pending]   ; (high byte ignored)
+    mov byte [death_pending], 0
+    call KillHero
+    ret
+CheckDeathAndFlag_flag:
+    cmp byte [flag_hit], 0
+    je CheckDeathAndFlag_out
+    call StartWin
+CheckDeathAndFlag_out:
+    ret
+
+PausedState:
+    call RenderPlaying
+    push word 96
+    push word 74
+    push word 128
+    push word 52
+    push word COL_HUD
+    call DrawBox
+    push word str_paused
+    push word 136
+    push word 82
+    push word COLOR_YELLOW
+    call DrawString
+    push word str_resume
+    push word 120
+    push word 96
+    push word COL_TEXT
+    call DrawString
+    push word str_esc_title
+    push word 116
+    push word 108
+    push word COL_TEXT
+    call DrawString
+
+    push word KEY_P
+    call ConsumeEdge
+    jnc PausedState_esc
+    push word STATE_PLAYING
+    call SetState
+    ret
+PausedState_esc:
+    push word KEY_ESCAPE
+    call ConsumeEdge
+    jnc PausedState_ret
+    push word STATE_TITLE
+    call SetState
+PausedState_ret:
+    ret
