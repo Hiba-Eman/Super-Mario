@@ -118,6 +118,40 @@ FLAG_COL        EQU 57
 FLAG_X          EQU FLAG_COL * 16
 BASE_Y          EQU 144         ; top of the base block under the pole
 
+; =================================
+; MODULE 11 - CONSTANTS
+; =================================
+GOOMBA_SPEED    EQU 0080h       ; 0.5  px/frame (8.8)
+KOOPA_SPEED     EQU 00C0h       ; 0.75 px/frame
+SHELL_SPEED     EQU 0300h       ; 3.0  px/frame
+ENT_MAXFALL     EQU 6           ; whole pixels per frame
+KICK_GRACE      EQU 8           ; frames a kicked shell ignores Mario
+FLAT_TIME       EQU 30          ; flat Goomba stays 1 s
+ACTIVATE_X      EQU SCREEN_WIDTH + TILE_WIDTH   ; within one tile of the screen
+REMOVE_X        EQU -48         ; more than 32 px left of the screen
+
+EM_EDGE         EQU 1           ; turn around at platform edges (Koopa)
+EM_ENEMY        EQU 2           ; turn around at other enemies
+
+E_TYPE          EQU 0           ; db  ENEMY_GOOMBA / ENEMY_KOOPA / ENT_MUSHROOM
+E_STATE         EQU 1           ; db  ES_...
+E_X             EQU 2           ; dw  world x (whole pixels)
+E_XF            EQU 4           ; db  x fraction (8.8)
+E_DIR           EQU 5           ; db  0 = right, 1 = left
+E_Y             EQU 6           ; dw  world y
+E_VY            EQU 8           ; dw  vertical speed (whole pixels)
+E_SPEED         EQU 10          ; dw  horizontal speed (8.8)
+E_TIMER         EQU 12          ; db  flat timer
+E_GRACE         EQU 13          ; db  kick grace
+E_SIZE          EQU 14
+
+ES_NONE         EQU 0           ; slot empty / removed
+ES_WAIT         EQU 1           ; not yet near the screen
+ES_WALK         EQU 2
+ES_FLAT         EQU 3           ; stomped Goomba
+ES_SHELL        EQU 4           ; stationary shell
+ES_SLIDE        EQU 5           ; sliding shell
+
 ; Tile codes
 TILE_SKY         EQU 0
 TILE_GROUND      EQU 1
@@ -3095,40 +3129,494 @@ Hurt_die:
     mov byte [death_pending], DEATH_ENEMY
 Hurt_out:
     ret
+; =====================================================================
+; MODULE 11 - ENEMIES AND SHELLS
+; =====================================================================
+
+; --- Data ---
+enemies         times MAX_ENEMIES * E_SIZE db 0
+
+; ---------------------------------------------------------------
+; Name     : InitEnemies
+; Purpose  : Builds the enemy records from the start tables
+;            enemy_x / enemy_y / enemy_type (indexed addressing)
+; Inputs   : none
+; Outputs  : enemies[]
+; Registers changed: none
+; ---------------------------------------------------------------
+InitEnemies:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    mov bx, enemies
+    xor di, di
+    mov cx, MAX_ENEMIES
+InitEnemies_l:
+    mov si, di
+    shl si, 1                   ; word tables: index * 2
+    mov al, [enemy_type + di]
+    mov [bx + E_TYPE], al
+    mov byte [bx + E_STATE], ES_WAIT
+    mov ax, [enemy_x + si]
+    mov [bx + E_X], ax
+    mov byte [bx + E_XF], 0
+    mov byte [bx + E_DIR], 1    ; they start walking left
+    mov ax, [enemy_y + si]
+    mov [bx + E_Y], ax
+    mov word [bx + E_VY], 0
+    mov ax, GOOMBA_SPEED
+    cmp byte [bx + E_TYPE], ENEMY_GOOMBA
+    je InitEnemies_sp
+    mov ax, KOOPA_SPEED
+InitEnemies_sp:
+    mov [bx + E_SPEED], ax
+    mov byte [bx + E_TIMER], 0
+    mov byte [bx + E_GRACE], 0
+    add bx, E_SIZE
+    inc di
+    loop InitEnemies_l
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ---------------------------------------------------------------
+; Name     : EnemyAhead
+; Purpose  : Is another walking enemy or stationary shell touching
+;            this entity in the direction it is walking?
+; Inputs   : stack: record address
+; Outputs  : CF = 1 if yes (the entity must turn around)
+; Registers changed: flags
+; ---------------------------------------------------------------
+EnemyAhead:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push si
+    mov bx, [bp+4]
+    mov si, enemies
+    mov cx, MAX_ENEMIES
+EnemyAhead_l:
+    cmp si, bx
+    je EnemyAhead_next
+    mov al, [si + E_STATE]
+    cmp al, ES_WALK
+    je EnemyAhead_test
+    cmp al, ES_SHELL
+    jne EnemyAhead_next
+EnemyAhead_test:
+    mov ax, [si + E_X]
+    cmp byte [bx + E_DIR], 0
+    jne EnemyAhead_lft
+    cmp ax, [bx + E_X]          ; walking right: other must be right
+    jle EnemyAhead_next
+    jmp EnemyAhead_ov
+EnemyAhead_lft:
+    cmp ax, [bx + E_X]          ; walking left: other must be left
+    jge EnemyAhead_next
+EnemyAhead_ov:
+    push word [bx + E_X]
+    push word [bx + E_Y]
+    push word 16
+    push word 16
+    push word [si + E_X]
+    push word [si + E_Y]
+    push word 16
+    push word 16
+    call RectOverlap
+    jc EnemyAhead_yes
+EnemyAhead_next:
+    add si, E_SIZE
+    loop EnemyAhead_l
+    clc
+    jmp EnemyAhead_out
+EnemyAhead_yes:
+    stc
+EnemyAhead_out:
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : EntityMove
+; Purpose  : Moves an enemy, shell or mushroom: horizontal speed
+;            (8.8), turns at walls (and, with the flags, at platform
+;            edges and other enemies), gravity, lands on solid tiles
+; Inputs   : stack: record address, flags (EM_EDGE / EM_ENEMY)
+; Outputs  : record updated, CF = 1 if it fell below the map
+; Registers changed: flags
+; ---------------------------------------------------------------
+EntityMove:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov bx, [bp+6]
+    mov ax, [bx + E_SPEED]
+    or ax, ax
+    jz EntityMove_vert                    ; stationary (shell): gravity only
+    cmp byte [bx + E_DIR], 0
+    je EntityMove_fw
+    neg ax
+EntityMove_fw:
+    mov cx, [bx + E_X]          ; remember the old position
+    mov dl, [bx + E_XF]
+    add [bx + E_XF], al
+    mov al, ah
+    cbw
+    adc ax, 0
+    add [bx + E_X], ax
+
+    mov ax, [bx + E_X]          ; level ends
+    cmp ax, 0
+    jl EntityMove_turn
+    cmp ax, LEVEL_WIDTH - 16
+    jg EntityMove_turn
+    cmp byte [bx + E_DIR], 0
+    jne EntityMove_lead
+    add ax, 15                  ; right edge when walking right
+EntityMove_lead:
+    push ax
+    mov si, [bx + E_Y]
+    add si, 8
+    push si
+    call SolidAt                ; wall in front?
+    jc EntityMove_turn
+
+    test word [bp+4], EM_EDGE
+    jz EntityMove_chk_ent
+    cmp word [bx + E_VY], 0     ; only when standing on something
+    jne EntityMove_chk_ent
+    mov ax, [bx + E_X]
+    add ax, 3
+    cmp byte [bx + E_DIR], 0
+    jne EntityMove_edge_x
+    add ax, 9
+EntityMove_edge_x:
+    push ax
+    mov si, [bx + E_Y]
+    add si, 16
+    push si
+    call SolidAt                ; ground under the front foot?
+    jnc EntityMove_turn
+
+EntityMove_chk_ent:
+    test word [bp+4], EM_ENEMY
+    jz EntityMove_vert
+    push bx
+    call EnemyAhead
+    jnc EntityMove_vert
+EntityMove_turn:
+    mov [bx + E_X], cx          ; back to the old position, turn round
+    mov [bx + E_XF], dl
+    xor byte [bx + E_DIR], 1
+
+EntityMove_vert:
+    mov ax, [bx + E_VY]
+    inc ax                      ; gravity
+    cmp ax, ENT_MAXFALL
+    jle EntityMove_vy
+    mov ax, ENT_MAXFALL
+EntityMove_vy:
+    mov [bx + E_VY], ax
+    add [bx + E_Y], ax
+    mov dx, [bx + E_Y]
+    add dx, 16                  ; one pixel below the feet
+    mov ax, [bx + E_X]
+    add ax, 3
+    push ax
+    push dx
+    call SolidAt
+    jc EntityMove_land
+    add ax, 9
+    push ax
+    push dx
+    call SolidAt
+    jnc EntityMove_air
+EntityMove_land:
+    and dx, 0FFF0h
+    sub dx, 16
+    mov [bx + E_Y], dx
+    mov word [bx + E_VY], 0
+EntityMove_air:
+    cmp word [bx + E_Y], PIT_Y
+    jge EntityMove_fell
+    clc
+    jmp EntityMove_out
+EntityMove_fell:
+    stc
+EntityMove_out:
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 4
+
+; ---------------------------------------------------------------
+; Name     : UpdateEnemies
+; Purpose  : Calls UpdateEnemy for every record
+; Inputs   : none
+; Outputs  : enemies[] updated
+; Registers changed: none
+; ---------------------------------------------------------------
+UpdateEnemies:
+    push bx
+    push cx
+    mov bx, enemies
+    mov cx, MAX_ENEMIES
+UpdateEnemies_l:
+    push bx
+    call UpdateEnemy
+    add bx, E_SIZE
+    loop UpdateEnemies_l
+    pop cx
+    pop bx
+    ret
+
+; ---------------------------------------------------------------
+; Name     : UpdateEnemy
+; Purpose  : One enemy: activation (within one tile of the screen),
+;            removal (far left / below the map), walking (Goomba walks
+;            off ledges, Koopa turns at edges), flat timer, shells
+; Inputs   : stack: record address
+; Outputs  : record updated
+; Registers changed: none
+; ---------------------------------------------------------------
+UpdateEnemy:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    mov bx, [bp+4]
+
+    cmp byte [bx + E_STATE], ES_NONE
+    je UpdateEnemy_out
+    mov ax, [bx + E_X]
+    sub ax, [camera_x]          ; AX = screen x
+    cmp byte [bx + E_STATE], ES_WAIT
+    jne UpdateEnemy_active
+    cmp ax, ACTIVATE_X
+    jge UpdateEnemy_out
+    mov byte [bx + E_STATE], ES_WALK
+    jmp UpdateEnemy_out
+
+UpdateEnemy_active:
+    cmp ax, REMOVE_X
+    jl UpdateEnemy_remove
+    cmp byte [bx + E_GRACE], 0
+    je UpdateEnemy_ng
+    dec byte [bx + E_GRACE]
+UpdateEnemy_ng:
+    mov al, [bx + E_STATE]
+    cmp al, ES_WALK
+    je UpdateEnemy_walk
+    cmp al, ES_FLAT
+    je UpdateEnemy_flat
+    cmp al, ES_SHELL
+    je UpdateEnemy_shell
+
+    ; ---- sliding shell: bounces off walls, kills enemies ----
+    push bx
+    push word 0
+    call EntityMove
+    jc UpdateEnemy_remove
+    push bx
+    call ShellKills
+    jmp UpdateEnemy_out
+
+UpdateEnemy_walk:
+    mov ax, EM_ENEMY
+    cmp byte [bx + E_TYPE], ENEMY_KOOPA
+    jne UpdateEnemy_wf
+    or ax, EM_EDGE              ; Koopa also turns at platform edges
+UpdateEnemy_wf:
+    push bx
+    push ax
+    call EntityMove
+    jc UpdateEnemy_remove
+    jmp UpdateEnemy_out
+
+UpdateEnemy_flat:                          ; flattened Goomba, removed after 1 s
+    dec byte [bx + E_TIMER]
+    jnz UpdateEnemy_out
+    jmp UpdateEnemy_remove
+
+UpdateEnemy_shell:                         ; stationary shell: gravity only
+    push bx
+    push word 0
+    call EntityMove
+    jc UpdateEnemy_remove
+    jmp UpdateEnemy_out
+
+UpdateEnemy_remove:
+    mov byte [bx + E_STATE], ES_NONE
+UpdateEnemy_out:
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : ShellKills
+; Purpose  : A sliding shell removes every Goomba / Koopa it touches
+;            (+500 each)
+; Inputs   : stack: shell record address
+; Outputs  : enemies[], score
+; Registers changed: none
+; ---------------------------------------------------------------
+ShellKills:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push si
+    mov bx, [bp+4]
+    mov si, enemies
+    mov cx, MAX_ENEMIES
+ShellKills_l:
+    cmp si, bx
+    je ShellKills_next
+    mov al, [si + E_STATE]
+    cmp al, ES_WALK
+    je ShellKills_test
+    cmp al, ES_SHELL
+    je ShellKills_test
+    cmp al, ES_SLIDE
+    jne ShellKills_next
+ShellKills_test:
+    mov ax, [bx + E_X]
+    add ax, 2
+    push ax
+    mov ax, [bx + E_Y]
+    add ax, 2
+    push ax
+    push word 12
+    push word 14
+    mov ax, [si + E_X]
+    add ax, 2
+    push ax
+    mov ax, [si + E_Y]
+    add ax, 2
+    push ax
+    push word 12
+    push word 14
+    call RectOverlap
+    jnc ShellKills_next
+    mov byte [si + E_STATE], ES_NONE
+    push word SCORE_SHELL
+    call AddScore
+ShellKills_next:
+    add si, E_SIZE
+    loop ShellKills_l
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+; ---------------------------------------------------------------
+; Name     : DrawEnemies2
+; Purpose  : Draws visible enemies with the sprite for their state
+;            (Goomba walk / flat, Koopa walk, shell)
+; Inputs   : none
+; Outputs  : sprites drawn
+; Registers changed: none
+; ---------------------------------------------------------------
+DrawEnemies2:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov bx, enemies
+    mov cx, MAX_ENEMIES
+DrawEnemies2_l:
+    mov al, [bx + E_STATE]
+    cmp al, ES_NONE
+    je DrawEnemies2_next
+    mov dx, [bx + E_X]
+    sub dx, [camera_x]          ; screen x
+    cmp dx, -SPRITE_WIDTH
+    jle DrawEnemies2_next
+    cmp dx, SCREEN_WIDTH
+    jge DrawEnemies2_next
+
+    push dx                     ; x
+    push word [bx + E_Y]        ; y
+    cmp byte [bx + E_TYPE], ENEMY_GOOMBA
+    jne DrawEnemies2_koopa
+
+    mov ax, sprite_goomba_walk  ; ---- Goomba ----
+    cmp byte [bx + E_STATE], ES_FLAT
+    jne DrawEnemies2_g_anim
+    mov ax, sprite_goomba_flat
+    push ax
+    push word SPRITE_NORMAL
+    jmp DrawEnemies2_draw
+DrawEnemies2_g_anim:
+    push ax
+    xor ax, ax                  ; walking animation: mirror every 8 frames
+    test word [clock_ticks], 8
+    jz DrawEnemies2_g_flag
+    inc ax
+DrawEnemies2_g_flag:
+    push ax
+    jmp DrawEnemies2_draw
+
+DrawEnemies2_koopa:                         ; ---- Koopa ----
+    mov ax, sprite_koopa_walk
+    cmp byte [bx + E_STATE], ES_WALK
+    je DrawEnemies2_k_flags
+    cmp byte [bx + E_STATE], ES_WAIT
+    je DrawEnemies2_k_flags
+    mov ax, sprite_koopa_shell
+DrawEnemies2_k_flags:
+    push ax
+    xor ax, ax
+    mov al, [bx + E_DIR]        ; 1 = facing left = mirror
+    push ax
+DrawEnemies2_draw:
+    call DrawSprite
+DrawEnemies2_next:
+    add bx, E_SIZE
+    loop DrawEnemies2_l
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
 
 
 ; =====================================================================
-; TEMPORARY STUBS & CONSTANTS (Replace as Modules 11-15 are added)
+; TEMPORARY STUBS & CONSTANTS (Replace as Modules 12-15 are added)
 ; =====================================================================
 MAX_MUSH        EQU 2
-E_SIZE          EQU 16
-E_TYPE          EQU 0
-E_STATE         EQU 1
-E_DIR           EQU 2
-E_X             EQU 4
-E_XF            EQU 6
-E_Y             EQU 8
-E_SPEED         EQU 10
-E_TIMER         EQU 12
-E_GRACE         EQU 13
-
-ES_NONE         EQU 0
-ES_WALK         EQU 1
-ES_FLAT         EQU 2
-ES_SHELL        EQU 3
-ES_SLIDE        EQU 4
-
-SHELL_SPEED     EQU 0300h
-FLAT_TIME       EQU 15
-KICK_GRACE      EQU 8
-
 SCORE_COIN      EQU 200
 SCORE_MUSH      EQU 1000
 SCORE_KICK      EQU 400
+SCORE_SHELL     EQU 500
 DEATH_ENEMY     EQU 1
 
-enemies         times (MAX_ENEMIES * E_SIZE) db 0
 mushrooms       times (MAX_MUSH * E_SIZE) db 0
+enemy_x         times MAX_ENEMIES dw 0
+enemy_y         times MAX_ENEMIES dw 0
+enemy_type      times MAX_ENEMIES db 0
 
 AddCoin:
 StompScore:
