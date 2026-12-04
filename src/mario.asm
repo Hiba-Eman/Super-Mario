@@ -3843,3 +3843,433 @@ GameMain:
 
 AddScore:
     ret 2
+; =====================================================================
+; MODULE 13 - SCORE, HEALTH, LIVES, HUD & TEXT RENDERING
+; =====================================================================
+
+; --- Constants ---
+LIVES_CAP       EQU 99
+TIME_START      EQU 300
+SCORE_COIN      EQU 200
+SCORE_BRICK     EQU 50
+SCORE_KICK      EQU 400
+SCORE_SHELL     EQU 500
+SCORE_MUSH      EQU 1000
+SCORE_TIME      EQU 50          ; per second left
+
+; --- Data ---
+score_lo        dw 0
+score_hi        dw 0
+coins           db 0
+time_left       dw TIME_START
+bonus_time      dw 0
+bonus_points    dw 0
+
+font_seg        dw 0
+font_off        dw 0
+
+stomp_points    dw 100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000
+STOMP_TABLE_LEN EQU ($ - stomp_points) / 2
+flag_points     dw 5000, 5000, 5000, 5000, 2000, 800, 400, 400, 100, 100, 100, 100
+
+heart_bmp:                      ; 8x8 heart
+    db 01100110b
+    db 11111111b
+    db 11111111b
+    db 11111111b
+    db 01111110b
+    db 00111100b
+    db 00011000b
+    db 00000000b
+
+str_score       db 'SCORE', 0
+str_coins       db 'COINS', 0
+str_world       db 'WORLD', 0
+str_world_no    db '1-1', 0
+str_time        db 'TIME', 0
+str_lives       db 'LIVES', 0
+
+; --- Font & Drawing Helpers ---
+InitFont:
+    push ax
+    push bx
+    push cx
+    push dx
+    push es
+    push bp
+    mov ax, 1130h
+    mov bh, 03h                 ; 8x8 font, characters 0-127
+    int 10h                     ; ES:BP = font table
+    mov [font_seg], es
+    mov [font_off], bp
+    pop bp
+    pop es
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+DrawGlyph:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+
+    mov ax, [bp+6]              ; y
+    mov bx, SCREEN_WIDTH
+    mul bx                      ; AX = y * 320
+    add ax, [bp+8]              ; + x
+    mov di, ax
+    mov cl, [bp+4]              ; colour
+    mov si, [bp+10]             ; glyph offset
+    mov ds, [bp+12]             ; glyph segment
+    cld
+    mov dx, 8
+DrawGlyph_row:
+    lodsb                       ; 8 pixels of this row
+    mov ah, al
+    mov bl, 80h
+    push di
+DrawGlyph_px:
+    test ah, bl
+    jz DrawGlyph_skip
+    mov [es:di], cl
+DrawGlyph_skip:
+    inc di
+    shr bl, 1
+    jnz DrawGlyph_px
+    pop di
+    add di, SCREEN_WIDTH
+    dec dx
+    jnz DrawGlyph_row
+
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+DrawChar:
+    push bp
+    mov bp, sp
+    push ax
+    push word [font_seg]
+    mov ax, [bp+10]
+    and ax, 7Fh
+    shl ax, 3                   ; character * 8 bytes
+    add ax, [font_off]
+    push ax
+    push word [bp+8]
+    push word [bp+6]
+    push word [bp+4]
+    call DrawGlyph
+    pop ax
+    pop bp
+    ret 8
+
+DrawString:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push si
+    mov si, [bp+10]
+    mov bx, [bp+8]
+    cld
+DrawString_n:
+    lodsb
+    or al, al
+    jz DrawString_done
+    xor ah, ah
+    push ax
+    push bx
+    push word [bp+6]
+    push word [bp+4]
+    call DrawChar
+    add bx, 8
+    jmp DrawString_n
+DrawString_done:
+    pop si
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+DrawNum:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov di, [bp+14]             ; DI = low word
+    mov si, [bp+12]             ; SI = high word
+    mov cx, [bp+10]             ; digits
+    mov bx, 10
+DrawNum_conv:
+    mov ax, si                  ; (high:low) / 10
+    xor dx, dx
+    div bx
+    mov si, ax
+    mov ax, di
+    div bx                      ; DX = remainder (the digit)
+    mov di, ax
+    push dx
+    loop DrawNum_conv
+
+    mov cx, [bp+10]
+    mov bx, [bp+8]              ; x
+DrawNum_out:
+    pop ax                      ; most significant digit first
+    add ax, '0'
+    push ax
+    push bx
+    push word [bp+6]
+    push word [bp+4]
+    call DrawChar
+    add bx, 8
+    loop DrawNum_out
+
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 12
+
+DrawHeart:
+    push bp
+    mov bp, sp
+    push cs
+    push word heart_bmp
+    push word [bp+8]
+    push word [bp+6]
+    push word [bp+4]
+    call DrawGlyph
+    pop bp
+    ret 6
+
+DrawBox:
+    push bp
+    mov bp, sp
+    push ax
+    push word [bp+12]
+    push word [bp+10]
+    push word [bp+8]
+    push word [bp+6]
+    push word COL_TEXT
+    call FillRect
+    mov ax, [bp+12]
+    add ax, 2
+    push ax
+    mov ax, [bp+10]
+    add ax, 2
+    push ax
+    mov ax, [bp+8]
+    sub ax, 4
+    push ax
+    mov ax, [bp+6]
+    sub ax, 4
+    push ax
+    push word [bp+4]
+    call FillRect
+    pop ax
+    pop bp
+    ret 10
+
+; --- Scoring, Coins, Lives, HUD ---
+AddScore:
+    push bp
+    mov bp, sp
+    push ax
+    mov ax, [bp+4]
+    add [score_lo], ax
+    adc word [score_hi], 0
+    cmp word [score_hi], 0Fh    ; 999999 = 000F423Fh
+    jb AddScore_ok
+    ja AddScore_cap
+    cmp word [score_lo], 423Fh
+    jbe AddScore_ok
+AddScore_cap:
+    mov word [score_hi], 0Fh
+    mov word [score_lo], 423Fh
+AddScore_ok:
+    pop ax
+    pop bp
+    ret 2
+
+AddLife:
+    cmp byte [hero_lives], LIVES_CAP
+    jae AddLife_ok
+    inc byte [hero_lives]
+AddLife_ok:
+    ret
+
+AddCoin:
+    inc byte [coins]
+    cmp byte [coins], 100
+    jb AddCoin_ok
+    mov byte [coins], 0
+    call AddLife
+AddCoin_ok:
+    ret
+
+StompScore:
+    push bx
+    xor bh, bh
+    mov bl, [stomp_chain]
+    cmp bl, STOMP_TABLE_LEN
+    jae StompScore_oneup
+    shl bx, 1
+    push word [stomp_points + bx]
+    call AddScore
+    jmp StompScore_next
+StompScore_oneup:
+    call AddLife
+StompScore_next:
+    cmp byte [stomp_chain], 250
+    jae StompScore_out
+    inc byte [stomp_chain]
+StompScore_out:
+    pop bx
+    ret
+
+DrawHUD:
+    push ax
+
+    push word 0
+    push word 0
+    push word SCREEN_WIDTH
+    push word 16
+    push word COL_HUD
+    call FillRect
+
+    ; labels (first line)
+    push word str_score
+    push word 8
+    push word 0
+    push word COL_TEXT
+    call DrawString
+    push word str_coins
+    push word 72
+    push word 0
+    push word COL_TEXT
+    call DrawString
+    push word str_world
+    push word 128
+    push word 0
+    push word COL_TEXT
+    call DrawString
+    push word str_time
+    push word 184
+    push word 0
+    push word COL_TEXT
+    call DrawString
+    push word str_lives
+    push word 224
+    push word 0
+    push word COL_TEXT
+    call DrawString
+
+    ; values (second line)
+    push word [score_lo]
+    push word [score_hi]
+    push word 6
+    push word 8
+    push word 8
+    push word COLOR_YELLOW
+    call DrawNum
+
+    push word 'x'
+    push word 72
+    push word 8
+    push word COLOR_YELLOW
+    call DrawChar
+    xor ax, ax
+    mov al, [coins]
+    push ax
+    push word 0
+    push word 2
+    push word 80
+    push word 8
+    push word COLOR_YELLOW
+    call DrawNum
+
+    push word str_world_no
+    push word 136
+    push word 8
+    push word COLOR_YELLOW
+    call DrawString
+
+    mov ax, COLOR_YELLOW        ; "hurry" blink below 100 seconds (bonus)
+    cmp word [time_left], 100
+    jae DrawHUD_tcol
+    test word [clock_ticks], 8
+    jz DrawHUD_tcol
+    mov ax, COLOR_LIGHTRED
+DrawHUD_tcol:
+    push word [time_left]
+    push word 0
+    push word 3
+    push word 188
+    push word 8
+    push ax
+    call DrawNum
+
+    push word 'x'
+    push word 228
+    push word 8
+    push word COLOR_YELLOW
+    call DrawChar
+    xor ax, ax
+    mov al, [hero_lives]
+    push ax
+    push word 0
+    mov ax, 1
+    cmp byte [hero_lives], 10
+    jb DrawHUD_ld
+    mov ax, 2
+DrawHUD_ld:
+    push ax
+    push word 236
+    push word 8
+    push word COLOR_YELLOW
+    call DrawNum
+
+    ; health hearts: HP 1 = one filled, HP 2 = two filled
+    push word 280
+    push word 4
+    mov ax, COLOR_DARKGRAY
+    cmp byte [hp], 1
+    jb DrawHUD_h1
+    mov ax, COLOR_LIGHTRED
+DrawHUD_h1:
+    push ax
+    call DrawHeart
+    push word 296
+    push word 4
+    mov ax, COLOR_DARKGRAY
+    cmp byte [hp], 2
+    jb DrawHUD_h2
+    mov ax, COLOR_LIGHTRED
+DrawHUD_h2:
+    push ax
+    call DrawHeart
+
+    pop ax
+    ret
